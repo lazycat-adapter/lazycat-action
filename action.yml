@@ -43,6 +43,10 @@ inputs:
     description: Manually rebuild a rejected source with a new application patch version.
     required: false
     default: "false"
+  force-rebuild:
+    description: Manually rebuild the selected source with a new application patch version when adapter packaging changed while review is pending.
+    required: false
+    default: "false"
   docker-mirror:
     description: Optional Docker Hub mirror registry/path prefix.
     required: false
@@ -140,7 +144,7 @@ runs:
       id: run
       shell: bash
       env:
-        LAZYCAT_ACTION_VERSION: v1.10.1
+        LAZYCAT_ACTION_VERSION: v1.11.0
         INPUT_OPERATION: ${{ inputs.operation }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_IMAGE_ID: ${{ inputs['image-id'] }}
@@ -150,6 +154,7 @@ runs:
         INPUT_SHA256: ${{ inputs.sha256 }}
         INPUT_DRY_RUN: ${{ inputs['dry-run'] }}
         INPUT_RETRY_REJECTED: ${{ inputs['retry-rejected'] }}
+        INPUT_FORCE_REBUILD: ${{ inputs['force-rebuild'] }}
         LAZYCAT_GUARD_OFFICIAL_REVIEW: ${{ env.LAZYCAT_GUARD_OFFICIAL_REVIEW }}
         LAZYCAT_DOCKER_MIRROR: ${{ inputs['docker-mirror'] || env.LAZYCAT_DOCKER_MIRROR }}
         LAZYCAT_GHCR_MIRROR: ${{ inputs['ghcr-mirror'] || env.LAZYCAT_GHCR_MIRROR }}

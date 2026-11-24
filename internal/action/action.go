@@ -85,6 +85,7 @@ type Input struct {
 	GuardOfficialReview   bool
 	DryRun                bool
 	RetryRejected         bool
+	ForceRebuild          bool
 }
 
 type Result struct {
@@ -393,6 +394,14 @@ func Run(ctx context.Context, input Input, dependencies Dependencies) (Result, e
 	if input.RetryRejected && (cfg.Version != 2 || operation != OperationCheck) {
 		return Result{}, actionError(CodeConfigInvalid, "retry-rejected requires a version 2 source check", nil)
 	}
+	if input.ForceRebuild {
+		if cfg.Version != 2 || operation != OperationCheck || input.DryRun || input.EventName != "" && input.EventName != "workflow_dispatch" {
+			return Result{}, actionError(CodeConfigInvalid, "force-rebuild requires a real version 2 workflow dispatch source check", nil)
+		}
+		if input.RetryRejected {
+			return Result{}, actionError(CodeConfigInvalid, "force-rebuild cannot be combined with retry-rejected", nil)
+		}
+	}
 	logger := dependencies.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -451,7 +460,7 @@ func pausedOfficialReviewResult(input Input, operation Operation, reviewVersion 
 }
 
 func shouldPauseForOfficialReview(input Input, requested, resolved Operation, cfg config.Config) bool {
-	if input.DryRun || requested != OperationAuto || cfg.Update.Strategy != config.StrategyPublish || !cfg.Stores.Official.Enabled {
+	if input.DryRun || input.ForceRebuild || requested != OperationAuto || cfg.Update.Strategy != config.StrategyPublish || !cfg.Stores.Official.Enabled {
 		return false
 	}
 	if input.EventName != "" && input.EventName != "schedule" && input.EventName != "workflow_dispatch" {
@@ -792,7 +801,7 @@ func runSourceCheck(ctx context.Context, input Input, cfg config.Config, info pr
 	changed := lock.Fingerprint != fingerprint || lock.Status != terminalStatus
 	processed, rejected := processedSource(lock, candidate)
 	resumable := resumableSource(lock, candidate)
-	if processed && !resumable && cfg.Update.Strategy == config.StrategyPublish {
+	if processed && !resumable && cfg.Update.Strategy == config.StrategyPublish && !input.ForceRebuild {
 		changed = false
 	}
 	if input.RetryRejected {
@@ -818,6 +827,9 @@ func runSourceCheck(ctx context.Context, input Input, cfg config.Config, info pr
 		}
 	}
 	if input.RetryRejected && err == nil && !(resumable && lock.Fingerprint == fingerprint) {
+		version, err = versioning.BumpPatch(info.Version)
+	}
+	if input.ForceRebuild {
 		version, err = versioning.BumpPatch(info.Version)
 	}
 	if err != nil {

@@ -48,6 +48,8 @@ Review synchronization queries the official SDK list with paired `created_at_sta
 
 Adapters expose a `workflow_dispatch` boolean `retry-rejected`, default false, and pass it to the reusable workflow. After fixing the adapter, explicitly enable it and disable `dry-run` to rebuild the rejected source with a new application patch version. Old review history remains. The CLI flag is `--retry-rejected`. Keep the `@v1` reference, `contents: write`, and the adapter's `LZC_API_TOKEN` secret.
 
+When an adapter's Manifest or image wiring changes while the same source revision already has a waiting review, use the separate manual `force-rebuild` input with `dry-run` disabled. It allocates the next application patch, preserves the existing review history and submits a new LPK. This input is restricted to a real version 2 workflow dispatch and cannot be combined with `retry-rejected`. The CLI flag is `--force-rebuild`.
+
 ## Minimal version 2 recipe
 
 ```yaml

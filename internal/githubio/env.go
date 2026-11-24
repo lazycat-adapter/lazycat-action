@@ -57,6 +57,13 @@ func ReadInput(getenv func(string) string) (action.Input, error) {
 		}
 		input.RetryRejected = parsed
 	}
+	if force := strings.TrimSpace(getenv("INPUT_FORCE_REBUILD")); force != "" {
+		parsed, err := strconv.ParseBool(force)
+		if err != nil {
+			return action.Input{}, fmt.Errorf("invalid force-rebuild value %q", force)
+		}
+		input.ForceRebuild = parsed
+	}
 	if guardOfficialReview != "" {
 		parsed, err := strconv.ParseBool(guardOfficialReview)
 		if err != nil {

@@ -107,6 +107,19 @@ func TestRejectedRetryRemainsResumableAfterSubmissionFailure(t *testing.T) {
 	}
 }
 
+func TestForceRebuildAllocatesNewPatchForPendingSameSource(t *testing.T) {
+	lock := rejectedLock()
+	lock.Reviews[0].Status = "waiting"
+	deps := reviewDependencies(t, &lock, lock.Source)
+	result, err := Run(t.Context(), Input{Operation: OperationCheck, ForceRebuild: true}, deps)
+	if err != nil || !result.Changed || result.Version != "1.4.3" || result.LPKPath == "" || lock.Status != "packaged" {
+		t.Fatalf("result=%#v lock=%#v err=%v", result, lock, err)
+	}
+	if len(lock.Reviews) != 1 || lock.Reviews[0].Status != "waiting" {
+		t.Fatalf("force rebuild must preserve the pending review history: %#v", lock.Reviews)
+	}
+}
+
 func TestRetryRejectedBumpsApplicationVersionAndPreservesHistory(t *testing.T) {
 	lock := rejectedLock()
 	deps := reviewDependencies(t, &lock, lock.Source)

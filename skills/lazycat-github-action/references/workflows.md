@@ -39,6 +39,11 @@ Actions **Variables**, not Secrets. `retry-rejected` is a separate, default-off
 manual input and requires a real run. Scheduling uses UTC and the default branch;
 GitHub may delay execution. The template does not guess the default branch name.
 
+Use `force-rebuild` only for a deliberate adapter packaging change while the
+same source revision still has a waiting review. It is manual-only, requires
+`dry-run: false`, allocates the next application patch and preserves old review
+history. It cannot be combined with `retry-rejected`.
+
 The reusable workflow writes packaged metadata/state, then submits review and
 publishes a downloadable GitHub Release as independent jobs. Review success
 writes the returned review ID/status to the tracked lock. Release uploads only

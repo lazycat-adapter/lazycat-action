@@ -26,6 +26,10 @@ on:
         description: Explicitly retry a repaired rejected source with a new app patch.
         type: boolean
         default: false
+      force-rebuild:
+        description: Manually rebuild the selected source after adapter packaging changes.
+        type: boolean
+        default: false
 permissions:
   contents: write
   pull-requests: write
@@ -42,6 +46,7 @@ jobs:
       runner: ubuntu-24.04
       dry-run: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && vars.LAZYCAT_AUTO_PUBLISH != 'true') || (github.event_name == 'workflow_dispatch' && inputs.dry-run) }}
       retry-rejected: ${{ github.event_name == 'workflow_dispatch' && inputs.retry-rejected || false }}
+      force-rebuild: ${{ github.event_name == 'workflow_dispatch' && inputs.force-rebuild || false }}
     secrets:
       LZC_API_TOKEN: ${{ secrets.LZC_API_TOKEN }}
       SOURCE_SSH_KEY: ${{ secrets.SOURCE_SSH_KEY }}

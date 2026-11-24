@@ -56,6 +56,8 @@
 
 Adapter 的 `workflow_dispatch` 增加 `retry-rejected` 布尔输入并传给可复用工作流。默认关闭。修复适配配置后，手动关闭 `dry-run` 并打开 `retry-rejected`，Action 使用同一被拒绝的源 revision，将应用版本提升一个 patch 后重新送审。旧拒绝记录保留。这个参数不适用于未被拒绝的源版本。
 
+如果适配器的 Manifest 或镜像编排发生变化，而相同源 revision 仍有待审核记录，使用单独的 `force-rebuild` 输入并关闭 `dry-run`。它会保留历史审核记录，分配下一个修订版本，重新生成 LPK 并提交审核。该输入只允许真实的 version 2 手动工作流，不能与 `retry-rejected` 同时使用。CLI 对应参数是 `--force-rebuild`。
+
 CLI 对应 `run --retry-rejected --publish-after-check`。各 Adapter 继续引用 `@v1`，需要 `contents: write` 和仓库 Secret `LZC_API_TOKEN`。审核状态同步仅适用于配置 `version: 2` 的源流程。
 
 ### 自动抓取本次更新日志
