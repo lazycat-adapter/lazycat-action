@@ -74,6 +74,10 @@ on:
         type: boolean
         required: false
         default: true
+      login-ghcr:
+        description: Log in to GHCR with the calling job token for custom image staging (caller grants packages write).
+        type: boolean
+        default: false
       enable-image-staging:
         description: Install the pinned crane binary required by images[].delivery.staging_image.
         type: boolean
@@ -165,10 +169,7 @@ on:
       target-platform:
         value: ${{ jobs.lazycat.outputs.target-platform }}
 
-permissions:
-  contents: write
-  pull-requests: write
-
+# The build inherits the caller’s permissions so GHCR writers can opt in.
 concurrency:
   group: lazycat-${{ github.repository }}-${{ inputs.config }}
   cancel-in-progress: false
@@ -315,6 +316,14 @@ jobs:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ env.REGISTRY_PASSWORD }}
 
+      - name: Log in to GitHub Container Registry
+        if: inputs.login-ghcr && !inputs.dry-run
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
       - name: Set up QEMU
         if: contains(steps.toolchains.outputs.value, ',docker,') && inputs.enable-qemu
         uses: docker/setup-qemu-action@v4
@@ -435,6 +444,8 @@ jobs:
           if-no-files-found: error
 
   submit-official:
+    permissions:
+      contents: write
     name: Submit LazyCat official review
     needs: lazycat
     if: needs.lazycat.outputs.update-strategy == 'publish' && needs.lazycat.outputs.official-store-enabled == 'true' && needs.lazycat.outputs.lpk-name != '' && needs.lazycat.outputs.official-review-pending != 'true' && !inputs.dry-run
@@ -492,6 +503,8 @@ jobs:
           fi
 
   publish-github-release:
+    permissions:
+      contents: write
     name: Publish downloadable LPK (non-blocking)
     needs: lazycat
     if: needs.lazycat.outputs.lpk-name != '' && !inputs.dry-run
