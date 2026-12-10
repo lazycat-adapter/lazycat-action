@@ -92,6 +92,7 @@ func (publisher Publisher) FindReview(ctx context.Context, provider auth.TokenPr
 		query.Set("created_at_start", start.In(shanghai).Format("2006-01-02 15:04:05"))
 		query.Set("created_at_end", end.In(shanghai).Format("2006-01-02 15:04:05"))
 	}
+	joinedCollaborator := false
 	for page := 0; ; page++ {
 		query.Set("page", strconv.Itoa(page))
 		target := baseURL + "/api/v3/developer/app/" + url.PathEscape(lookup.PackageID) + "/review/list?" + query.Encode()
@@ -100,6 +101,17 @@ func (publisher Publisher) FindReview(ctx context.Context, provider auth.TokenPr
 			return nil, err
 		}
 		body, err := doRequest(client, request, "store.official.review-list")
+		if err != nil && !joinedCollaborator && isPermissionDenied(err) {
+			if joinErr := joinCollaborator(ctx, client, baseURL, token, lookup.PackageID); joinErr != nil {
+				return nil, joinErr
+			}
+			joinedCollaborator = true
+			retryReq, reqErr := authenticatedRequest(ctx, http.MethodGet, target, token, nil)
+			if reqErr != nil {
+				return nil, reqErr
+			}
+			body, err = doRequest(client, retryReq, "store.official.review-list")
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -329,8 +329,17 @@ func publishAttempt(
 		}
 		created = true
 	}
+	collaboratorJoined := false
 	if request.GuardPendingReview {
-		if err := checkPendingReview(ctx, client, packageID, version, request.ContinueIfNewerVersion); err != nil {
+		err := checkPendingReview(ctx, client, packageID, version, request.ContinueIfNewerVersion)
+		if err != nil && sdkMode && isPermissionDenied(err) {
+			if joinErr := joinCollaborator(ctx, httpClient, baseURL, token, packageID); joinErr != nil {
+				return Result{Created: created}, joinErr
+			}
+			collaboratorJoined = true
+			err = checkPendingReview(ctx, client, packageID, version, request.ContinueIfNewerVersion)
+		}
+		if err != nil {
 			return Result{Created: created}, err
 		}
 	}
@@ -349,6 +358,12 @@ func publishAttempt(
 		infos = applicationInfos
 	}
 	review, err := submitReview(ctx, httpClient, baseURL, token, upload, infos, changelogs)
+	if err != nil && sdkMode && !collaboratorJoined && isPermissionDenied(err) {
+		if joinErr := joinCollaborator(ctx, httpClient, baseURL, token, packageID); joinErr != nil {
+			return Result{Created: created}, joinErr
+		}
+		review, err = submitReview(ctx, httpClient, baseURL, token, upload, infos, changelogs)
+	}
 	if err != nil {
 		return Result{Created: created}, err
 	}
@@ -356,6 +371,21 @@ func publishAttempt(
 		Published: true, Created: created, PackageID: uploadPackage, Version: uploadVersion,
 		UploadURL: strings.TrimSpace(upload.URL), SHA256: uploadDigest, Review: review,
 	}, nil
+}
+
+func isPermissionDenied(err error) bool {
+	var toolkitError *lpkgo.Error
+	return errors.As(err, &toolkitError) && (toolkitError.Code == lpkgo.CodePermissionDenied || toolkitError.StatusCode == http.StatusForbidden)
+}
+
+func joinCollaborator(ctx context.Context, client *http.Client, baseURL, token, packageID string) error {
+	target := baseURL + "/api/v3/developer/app/" + url.PathEscape(strings.TrimSpace(packageID)) + "/collaborator/create"
+	request, err := authenticatedRequest(ctx, http.MethodPost, target, token, nil)
+	if err != nil {
+		return err
+	}
+	_, err = doRequest(client, request, "store.official.collaborator")
+	return err
 }
 
 func checkPendingReview(ctx context.Context, client *appstore.Client, packageID, candidateVersion string, continueIfNewer bool) error {
