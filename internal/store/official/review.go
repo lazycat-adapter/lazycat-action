@@ -80,6 +80,19 @@ func (publisher Publisher) FindReview(ctx context.Context, provider auth.TokenPr
 	if err != nil {
 		return nil, sanitizePublishError(err)
 	}
+	if lookup.ID == 0 {
+		// Recovery runs before first-publication application creation. The SDK
+		// review list rejects a missing application rather than returning an
+		// empty list, so verify existence before searching for a lost receipt.
+		store := appstore.New(appstore.Options{BaseURL: baseURL, HTTPClient: client, Token: auth.StaticToken(token)})
+		exists, err := store.CheckApplication(ctx, lookup.PackageID)
+		if err != nil {
+			return nil, sanitizePublishError(err)
+		}
+		if !exists {
+			return nil, nil
+		}
+	}
 	query := url.Values{"size": {"50"}, "sort": {"-id"}}
 	var start, end time.Time
 	if !lookup.CreatedAt.IsZero() {

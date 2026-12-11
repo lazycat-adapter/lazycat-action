@@ -39,6 +39,10 @@ func TestFindReviewUsesOriginalCreationWindowAndPaginates(t *testing.T) {
 
 func TestFindReviewRecoveryRequiresVersionHashAndSubmissionChannel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sdk/v3/developer/app/check/exist" {
+			fmt.Fprint(w, `{"errorCode":0,"data":{"exist":true}}`)
+			return
+		}
 		q := r.URL.Query()
 		if q.Get("created_at_start") == "" || q.Get("created_at_end") == "" {
 			t.Error("recovery must limit creation range")
@@ -64,10 +68,66 @@ func TestSubmitReviewPreservesSDKReviewID(t *testing.T) {
 }
 
 func TestInvalidReviewListDoesNotPretendNoReviewExists(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"errorCode":0,"data":{}}`) }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sdk/v3/developer/app/check/exist" {
+			fmt.Fprint(w, `{"errorCode":0,"data":{"exist":true}}`)
+			return
+		}
+		fmt.Fprint(w, `{"errorCode":0,"data":{}}`)
+	}))
 	defer server.Close()
 	_, err := (Publisher{BaseURL: server.URL, SDK: true, HTTPClient: server.Client()}).FindReview(t.Context(), auth.StaticToken("token"), ReviewLookup{PackageID: "dev.example.app", Version: "1.4.2"})
 	if err == nil {
 		t.Fatal("missing pagination metadata must fail closed")
+	}
+}
+
+func TestFindReviewDoesNotHideExistingApplicationFailures(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/sdk/v3/developer/app/check/exist" {
+					fmt.Fprint(w, `{"errorCode":0,"data":{"exist":true}}`)
+					return
+				}
+				w.WriteHeader(status)
+				fmt.Fprint(w, `{"message":"record not found"}`)
+			}))
+			defer server.Close()
+			review, err := (Publisher{BaseURL: server.URL, SDK: true, HTTPClient: server.Client()}).FindReview(t.Context(), auth.StaticToken("token"), ReviewLookup{PackageID: "dev.example.app", Version: "1.4.2"})
+			if err == nil || review != nil {
+				t.Fatalf("review=%#v err=%v; an existing application's lookup failure must propagate", review, err)
+			}
+		})
+	}
+}
+
+func TestFindReviewStopsWhenApplicationExistenceCannotBeVerified(t *testing.T) {
+	for _, response := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"message":"unauthorized"}`},
+		{name: "forbidden", status: http.StatusForbidden, body: `{"message":"forbidden"}`},
+		{name: "unavailable", status: http.StatusServiceUnavailable, body: `{"message":"unavailable"}`},
+		{name: "invalid JSON", status: http.StatusOK, body: `not JSON`},
+	} {
+		t.Run(response.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.URL.Path != "/sdk/v3/developer/app/check/exist" {
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+				w.WriteHeader(response.status)
+				fmt.Fprint(w, response.body)
+			}))
+			defer server.Close()
+			review, err := (Publisher{BaseURL: server.URL, SDK: true, HTTPClient: server.Client()}).FindReview(t.Context(), auth.StaticToken("token"), ReviewLookup{PackageID: "dev.example.app", Version: "1.4.2"})
+			if err == nil || review != nil || requests != 1 {
+				t.Fatalf("review=%#v err=%v requests=%d", review, err, requests)
+			}
+		})
 	}
 }
