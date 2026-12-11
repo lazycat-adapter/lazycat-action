@@ -818,6 +818,12 @@ func runSourceCheck(ctx context.Context, input Input, cfg config.Config, info pr
 	// patch allocator keeps LPK versions strictly increasing; source.Version
 	// remains the authoritative full upstream version, never the LPK version.
 	version, err := sourceApplicationVersion(applicationBase, info.Version, lock, fingerprint)
+	if err == nil && resumable && changed && lock.Fingerprint == fingerprint {
+		// A source check rebuilds the image and LPK, so even a retry can produce
+		// different bytes. Reserve a new version before preparing that image.
+		// publish-official can still resume the exact existing LPK and hash.
+		version, err = versioning.BumpPatch(version)
+	}
 	if processed && !resumable && !input.RetryRejected {
 		version = lock.Application.Version
 		for _, review := range lock.Reviews {

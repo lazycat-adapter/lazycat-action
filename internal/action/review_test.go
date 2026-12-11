@@ -93,7 +93,7 @@ func TestRejectedSourceDoesNotRebuildEvenWhenRecipeChanges(t *testing.T) {
 	}
 }
 
-func TestRejectedRetryRemainsResumableAfterSubmissionFailure(t *testing.T) {
+func TestRejectedRetryRebuildAllocatesNewPatchAfterSubmissionFailure(t *testing.T) {
 	for _, manual := range []bool{false, true} {
 		lock := rejectedLock()
 		lock.Status = "packaged"
@@ -101,9 +101,47 @@ func TestRejectedRetryRemainsResumableAfterSubmissionFailure(t *testing.T) {
 		lock.Application.Version = "1.4.3"
 		deps := reviewDependencies(t, &lock, lock.Source)
 		result, err := Run(t.Context(), Input{Operation: OperationCheck, RetryRejected: manual}, deps)
-		if err != nil || !result.Changed || result.Version != "1.4.3" {
+		if err != nil || !result.Changed || result.Version != "1.4.4" {
 			t.Fatalf("manual=%t result=%#v err=%v", manual, result, err)
 		}
+	}
+}
+
+func TestPackagedSourceRebuildNeverReusesAnAllocatedVersion(t *testing.T) {
+	lock := rejectedLock()
+	lock.Status, lock.Fingerprint, lock.Reviews = "packaged", "changed-recipe", nil
+	lock.Application.Version, lock.Application.LPKSHA256 = "1.4.3", "old-package"
+	deps := reviewDependencies(t, &lock, lock.Source)
+	preparedVersion := ""
+	deps.PrepareSource = func(_ context.Context, request prepare.Request) (prepare.Result, error) {
+		preparedVersion = request.ApplicationVersion
+		return prepare.Result{}, nil
+	}
+	for _, expected := range []string{"1.4.4", "1.4.5"} {
+		result, err := Run(t.Context(), Input{Operation: OperationCheck}, deps)
+		if err != nil || !result.Changed || result.Version != expected || preparedVersion != expected || lock.Application.Version != expected || lock.Status != "packaged" {
+			t.Fatalf("expected=%s prepared=%s result=%#v lock=%#v err=%v", expected, preparedVersion, result, lock, err)
+		}
+	}
+}
+
+func TestUnchangedPackagedPullKeepsItsVersionWithoutRebuilding(t *testing.T) {
+	lock := rejectedLock()
+	lock.Status, lock.Fingerprint, lock.Reviews = "packaged", "changed-recipe", nil
+	deps := reviewDependencies(t, &lock, lock.Source)
+	load := deps.LoadConfig
+	deps.LoadConfig = func(name string) (config.Config, error) {
+		cfg, err := load(name)
+		cfg.Update.Strategy = config.StrategyPull
+		return cfg, err
+	}
+	deps.PrepareSource = func(context.Context, prepare.Request) (prepare.Result, error) {
+		t.Fatal("an unchanged packaged pull must not rebuild")
+		return prepare.Result{}, nil
+	}
+	result, err := Run(t.Context(), Input{Operation: OperationCheck}, deps)
+	if err != nil || result.Changed || result.Version != "1.4.2" {
+		t.Fatalf("result=%#v err=%v", result, err)
 	}
 }
 
