@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -124,6 +125,35 @@ func (discoverer Discoverer) discoverOCI(ctx context.Context, request Request) (
 	if selected.SourceVersion != "" {
 		candidate.Version, candidate.ApplicationVersion = selected.SourceVersion, selected.Version
 	}
+	return applyMajorOffset(candidate, request.Source.Select.MajorOffset)
+}
+
+func applyMajorOffset(candidate Candidate, offset int) (Candidate, error) {
+	if offset <= 0 {
+		return candidate, nil
+	}
+	base := strings.TrimSpace(candidate.ApplicationVersion)
+	if base == "" {
+		base = strings.TrimSpace(candidate.Version)
+	}
+	if base == "" {
+		return Candidate{}, errors.New("source major_offset requires a SemVer source version")
+	}
+	parsed, err := semver.StrictNewVersion(base)
+	if err != nil {
+		return Candidate{}, fmt.Errorf("apply source major_offset to %q: %w", base, err)
+	}
+	if uint64(offset) > math.MaxUint64-parsed.Major() {
+		return Candidate{}, fmt.Errorf("source major_offset %d overflows major version %d", offset, parsed.Major())
+	}
+	shifted := fmt.Sprintf("%d.%d.%d", parsed.Major()+uint64(offset), parsed.Minor(), parsed.Patch())
+	if pre := parsed.Prerelease(); pre != "" {
+		shifted += "-" + pre
+	}
+	if meta := parsed.Metadata(); meta != "" {
+		shifted += "+" + meta
+	}
+	candidate.ApplicationVersion = shifted
 	return candidate, nil
 }
 
@@ -239,9 +269,9 @@ func (runner GitRunner) discoverTag(ctx context.Context, source config.Source, e
 		if err != nil {
 			return Candidate{}, fmt.Errorf("select mapped Git source tag: %w", err)
 		}
-		return Candidate{Kind: string(config.SourceKindGit), Version: selected.Version,
+		return applyMajorOffset(Candidate{Kind: string(config.SourceKindGit), Version: selected.Version,
 			Ref: "refs/tags/" + selected.Candidate.Tag, Revision: selected.Candidate.Digest,
-			Tag: selected.Candidate.Tag}, nil
+			Tag: selected.Candidate.Tag}, source.Select.MajorOffset)
 	}
 	type rankedTag struct {
 		name     string
@@ -271,10 +301,10 @@ func (runner GitRunner) discoverTag(ctx context.Context, source config.Source, e
 	}
 	sort.Slice(ranked, func(i, j int) bool { return ranked[i].version.GreaterThan(ranked[j].version) })
 	selected := ranked[0]
-	return Candidate{
+	return applyMajorOffset(Candidate{
 		Kind: string(config.SourceKindGit), Version: selected.version.String(),
 		Ref: "refs/tags/" + selected.name, Revision: selected.revision, Tag: selected.name,
-	}, nil
+	}, source.Select.MajorOffset)
 }
 
 func (runner GitRunner) run(ctx context.Context, args, environment []string) ([]byte, error) {

@@ -1128,3 +1128,65 @@ build:
 		})
 	}
 }
+
+func TestSourceMajorOffsetValidation(t *testing.T) {
+	gitBase := `version: 2
+source:
+  kind: git
+  url: https://github.com/getpaseo/paseo.git
+  select:
+    strategy: semver-tag
+    major_offset: 1
+build:
+  prepare:
+    mode: images
+images:
+  - id: web
+    target: service
+    service: web
+    source: ghcr.io/getpaseo/paseo:{source_version}
+`
+	ociBase := `version: 2
+source:
+  kind: oci
+  image: ghcr.io/getpaseo/paseo
+  select:
+    strategy: semver-tag
+    major_offset: 1
+build:
+  prepare:
+    mode: passthrough
+`
+	for _, tc := range []struct {
+		name    string
+		text    string
+		wantErr string
+		wantOff int
+	}{
+		{"git semver-tag valid", gitBase, "", 1},
+		{"oci semver-tag valid", ociBase, "", 1},
+		{"negative rejected", strings.Replace(gitBase, "major_offset: 1", "major_offset: -1", 1), "must not be negative", 0},
+		{"git branch-head rejected", strings.Replace(gitBase, "strategy: semver-tag", "strategy: branch-head", 1), "requires a tag strategy", 0},
+		{"oci nightly rejected", strings.Replace(ociBase, "strategy: semver-tag", "strategy: semver-tag\n    channel: nightly", 1), "does not support nightly channel", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yml")
+			if err := os.WriteFile(path, []byte(tc.text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := config.Load(path)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err=%v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Source.Select.MajorOffset != tc.wantOff {
+				t.Fatalf("major_offset=%d, want %d", got.Source.Select.MajorOffset, tc.wantOff)
+			}
+		})
+	}
+}

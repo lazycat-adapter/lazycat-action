@@ -93,3 +93,55 @@ func TestGitRunnerMapsCalendarBuildTagsToStableVersions(t *testing.T) {
 		t.Fatalf("candidate=%#v", candidate)
 	}
 }
+
+func TestGitRunnerAppliesMajorOffsetPreservingSourceIdentity(t *testing.T) {
+	t.Run("0.21.6 shifts to 1.21.6", func(t *testing.T) {
+		runner := source.GitRunner{Run: func(_ context.Context, _, _ []string) ([]byte, error) {
+			return []byte(strings.Repeat("a", 40) + "\trefs/tags/v0.21.6\n"), nil
+		}}
+		candidate, err := runner.Discover(t.Context(), config.Source{
+			Kind: config.SourceKindGit, URL: "https://github.com/getpaseo/paseo.git",
+			Select: config.SourceSelect{Strategy: "semver-tag", MajorOffset: 1},
+		}, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.Version != "0.21.6" || candidate.Tag != "v0.21.6" || candidate.ApplicationVersion != "1.21.6" {
+			t.Fatalf("candidate=%#v", candidate)
+		}
+	})
+	t.Run("1.0.0 shifts to 2.0.0", func(t *testing.T) {
+		runner := source.GitRunner{Run: func(_ context.Context, _, _ []string) ([]byte, error) {
+			return []byte(strings.Repeat("b", 40) + "\trefs/tags/v1.0.0\n"), nil
+		}}
+		candidate, err := runner.Discover(t.Context(), config.Source{
+			Kind: config.SourceKindGit, URL: "https://github.com/acme/app.git",
+			Select: config.SourceSelect{Strategy: "semver-tag", MajorOffset: 1},
+		}, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.Version != "1.0.0" || candidate.Tag != "v1.0.0" || candidate.ApplicationVersion != "2.0.0" {
+			t.Fatalf("candidate=%#v", candidate)
+		}
+	})
+	t.Run("mapped tag applies major_offset", func(t *testing.T) {
+		runner := source.GitRunner{Run: func(_ context.Context, _, _ []string) ([]byte, error) {
+			return []byte(strings.Repeat("c", 40) + "\trefs/tags/v2026.09.06-10.3333333\n"), nil
+		}}
+		candidate, err := runner.Discover(t.Context(), config.Source{
+			Kind: config.SourceKindGit, URL: "https://github.com/DIYgod/RSSHub.git",
+			Select: config.SourceSelect{Strategy: "release", Channel: "stable",
+				TagRegex:        `^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]+\.[a-f0-9]{7}$`,
+				VersionRegex:    `^v(?P<version>(?P<year>[0-9]{4})\.(?P<month>[0-9]{2})\.[0-9]{2}-(?P<build>[0-9]+)\.[a-f0-9]{7})$`,
+				VersionTemplate: "{year}.{month}.{build}",
+				MajorOffset:     1},
+		}, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.Version != "2026.9.10" || candidate.Tag != "v2026.09.06-10.3333333" || candidate.ApplicationVersion != "2027.9.10" {
+			t.Fatalf("candidate=%#v", candidate)
+		}
+	})
+}

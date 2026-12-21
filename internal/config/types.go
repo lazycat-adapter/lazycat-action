@@ -75,6 +75,9 @@ type SourceSelect struct {
 	// component) separate from the three-component application SemVer mapping.
 	VersionRegex    string `yaml:"version_regex"`
 	VersionTemplate string `yaml:"version_template"`
+	// MajorOffset shifts the LPK application SemVer major version upward while
+	// preserving upstream source_version and tag for images and changelogs.
+	MajorOffset int `yaml:"major_offset,omitempty"`
 }
 
 type Project struct {

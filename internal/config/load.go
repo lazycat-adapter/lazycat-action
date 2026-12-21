@@ -424,6 +424,9 @@ func validateSource(value Config) error {
 	if source.AuthRef != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`).MatchString(source.AuthRef) {
 		return fmt.Errorf("source auth_ref %q contains unsupported characters", source.AuthRef)
 	}
+	if source.Select.MajorOffset < 0 {
+		return errors.New("source major_offset must not be negative")
+	}
 	switch source.Kind {
 	case SourceKindGit:
 		if source.Select.Sort == "numeric" {
@@ -443,6 +446,9 @@ func validateSource(value Config) error {
 		case "branch", "branch-head", "default-branch", "tag", "release", "semver-tag":
 		default:
 			return fmt.Errorf("unsupported Git source strategy %q", strategy)
+		}
+		if source.Select.MajorOffset > 0 && strategy != "tag" && strategy != "release" && strategy != "semver-tag" {
+			return errors.New("Git source major_offset requires a tag strategy")
 		}
 		if source.Select.VersionRegex != "" || source.Select.VersionTemplate != "" {
 			if strategy != "tag" && strategy != "release" && strategy != "semver-tag" {
@@ -464,6 +470,9 @@ func validateSource(value Config) error {
 		}
 		if strategy := source.Select.Strategy; strategy != "" && strategy != "semver-tag" && strategy != "tag" {
 			return fmt.Errorf("unsupported OCI source strategy %q", strategy)
+		}
+		if source.Select.MajorOffset > 0 && strings.EqualFold(source.Select.Channel, "nightly") {
+			return errors.New("OCI source major_offset does not support nightly channel")
 		}
 	default:
 		return fmt.Errorf("unsupported source kind %q", source.Kind)

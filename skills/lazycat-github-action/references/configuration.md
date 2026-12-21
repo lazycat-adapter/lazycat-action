@@ -16,6 +16,11 @@ non-prerelease Release for that exact tag.
 
 `{tag}` preserves a v prefix; `{source_version}` uses the normalized version.
 `{version}` is the allocated application version, which may differ from source.
+`source.select.major_offset` (non-negative integer, tag strategies on Git or
+non-`nightly` OCI sources) shifts the LPK application SemVer major version
+upward (for example `0.21.6` with `major_offset: 1` becomes `1.21.6`) while
+keeping `{source_version}` and `{tag}` unchanged for upstream image pulls and
+GitHub Release changelog lookups.
 `{revision}` is shortened; `{source_revision}` is the full revision in
 `build.prepare.output_image`. Git revisions are commit SHAs, not OCI digests.
 
