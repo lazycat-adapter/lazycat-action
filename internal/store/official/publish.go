@@ -135,11 +135,12 @@ func (publisher Publisher) Publish(ctx context.Context, request Request) (Result
 		baseURL = appstore.DefaultBaseURL
 	}
 	maxAttempts := 1
-	if request.Retry.Enabled && request.Retry.MaxAttempts > 1 {
+	if request.Retry.ShouldRetry() && request.Retry.MaxAttempts > 1 {
 		maxAttempts = request.Retry.MaxAttempts
 	}
 	baseHTTPClient := publisher.HTTPClient
 	if publisher.SDK {
+		baseHTTPClient = httpx.PATErrorCodeClient(baseHTTPClient)
 		baseHTTPClient, err = appstore.NewPATHTTPClient(baseURL, baseHTTPClient)
 		if err != nil {
 			return Result{}, sanitizePublishError(err)
@@ -332,7 +333,7 @@ func publishAttempt(
 	collaboratorJoined := false
 	if request.GuardPendingReview {
 		err := checkPendingReview(ctx, client, packageID, version, request.ContinueIfNewerVersion)
-		if err != nil && sdkMode && isPermissionDenied(err) {
+		if err != nil && sdkMode && !request.CreateIfMissing && isPermissionDenied(err) {
 			if joinErr := joinCollaborator(ctx, httpClient, baseURL, token, packageID); joinErr != nil {
 				return Result{Created: created}, joinErr
 			}
@@ -358,7 +359,7 @@ func publishAttempt(
 		infos = applicationInfos
 	}
 	review, err := submitReview(ctx, httpClient, baseURL, token, upload, infos, changelogs)
-	if err != nil && sdkMode && !collaboratorJoined && isPermissionDenied(err) {
+	if err != nil && sdkMode && !request.CreateIfMissing && !collaboratorJoined && isPermissionDenied(err) {
 		if joinErr := joinCollaborator(ctx, httpClient, baseURL, token, packageID); joinErr != nil {
 			return Result{Created: created}, joinErr
 		}
@@ -376,6 +377,29 @@ func publishAttempt(
 func isPermissionDenied(err error) bool {
 	var toolkitError *lpkgo.Error
 	return errors.As(err, &toolkitError) && (toolkitError.Code == lpkgo.CodePermissionDenied || toolkitError.StatusCode == http.StatusForbidden)
+}
+
+func (publisher Publisher) JoinCollaborator(ctx context.Context, provider auth.TokenProvider, packageID string) error {
+	if ctx == nil || provider == nil || strings.TrimSpace(packageID) == "" {
+		return publishError(lpkgo.CodeInvalidArgument, errors.New("collaborator join requires context, token provider, and package ID"))
+	}
+	if !publisher.SDK {
+		return publishError(lpkgo.CodeInvalidArgument, errors.New("collaborator join requires an LZC_API_TOKEN developer PAT"))
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(publisher.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = appstore.DefaultPATBaseURL
+	}
+	client, err := appstore.NewPATHTTPClient(baseURL, httpx.PATErrorCodeClient(publisher.HTTPClient))
+	if err != nil {
+		return sanitizePublishError(err)
+	}
+	client = httpx.NoRedirect(client, 30*time.Second)
+	token, err := provider.Token(ctx)
+	if err != nil {
+		return sanitizePublishError(err)
+	}
+	return joinCollaborator(ctx, client, baseURL, token, packageID)
 }
 
 func joinCollaborator(ctx context.Context, client *http.Client, baseURL, token, packageID string) error {

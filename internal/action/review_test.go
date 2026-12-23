@@ -8,6 +8,7 @@ import (
 	"time"
 
 	actionbuild "github.com/wcaqrl/lazycat-action/internal/build"
+	lpkgo "github.com/lib-x/lzc-toolkit-go"
 	"github.com/wcaqrl/lazycat-action/internal/config"
 	"github.com/wcaqrl/lazycat-action/internal/lpkcheck"
 	"github.com/wcaqrl/lazycat-action/internal/pipelinestate"
@@ -262,5 +263,126 @@ func TestMissingLegacyReviewIsNotScannedEveryDay(t *testing.T) {
 	}
 	if lookups != 1 || lock.Reviews[0].Status != "untracked" {
 		t.Fatalf("lookups=%d lock=%#v", lookups, lock)
+	}
+}
+
+func TestForceRebuildRebuildsSubmittedSameFingerprint(t *testing.T) {
+	lock := rejectedLock()
+	lock.Fingerprint = "changed-recipe"
+	lock.Status = "submitted"
+	lock.Reviews[0].Fingerprint = "changed-recipe"
+	lock.Reviews[0].Status = "approved"
+	deps := reviewDependencies(t, &lock, lock.Source)
+	result, err := Run(t.Context(), Input{Operation: OperationCheck, ForceRebuild: true}, deps)
+	if err != nil || !result.Changed || result.Version != "1.4.3" || result.LPKPath == "" || lock.Status != "packaged" {
+		t.Fatalf("result=%#v lock=%#v err=%v", result, lock, err)
+	}
+	if len(lock.Reviews) != 1 || lock.Reviews[0].Status != "approved" {
+		t.Fatalf("force rebuild must preserve review history: %#v", lock.Reviews)
+	}
+}
+
+func TestWaitingReviewPermissionDeniedAutoJoinsWhenNotCreateIfMissing(t *testing.T) {
+	lock := rejectedLock()
+	deps := reviewDependencies(t, &lock, lock.Source)
+	calls := 0
+	joins := 0
+	deps.WaitingReviewVersion = func(context.Context, string) (string, bool, error) {
+		calls++
+		if calls == 1 {
+			return "", false, &lpkgo.Error{Code: lpkgo.CodePermissionDenied, StatusCode: 403, Op: "store.waiting-review"}
+		}
+		return "", false, nil
+	}
+	deps.JoinCollaborator = func(context.Context, string) error {
+		joins++
+		return nil
+	}
+	result, err := Run(t.Context(), Input{Operation: OperationAuto, EventName: "workflow_dispatch"}, deps)
+	if err != nil || calls != 2 || joins != 1 || result.OfficialReviewPending {
+		t.Fatalf("result=%#v calls=%d joins=%d err=%v", result, calls, joins, err)
+	}
+}
+
+func TestWaitingReviewPermissionDeniedFailsFastWhenCreateIfMissing(t *testing.T) {
+	lock := rejectedLock()
+	deps := reviewDependencies(t, &lock, lock.Source)
+	load := deps.LoadConfig
+	deps.LoadConfig = func(path string) (config.Config, error) {
+		cfg, err := load(path)
+		cfg.Stores.Official.CreateIfMissing = true
+		return cfg, err
+	}
+	deps.WaitingReviewVersion = func(context.Context, string) (string, bool, error) {
+		return "", false, &lpkgo.Error{Code: lpkgo.CodePermissionDenied, StatusCode: 403, Op: "store.waiting-review"}
+	}
+	deps.JoinCollaborator = func(context.Context, string) error {
+		t.Fatal("must not auto-join collaborator when create_if_missing=true")
+		return nil
+	}
+	_, err := Run(t.Context(), Input{Operation: OperationAuto, EventName: "workflow_dispatch"}, deps)
+	var actionErr *Error
+	if !errors.As(err, &actionErr) || actionErr.Code != CodeStoreAuthFailed {
+		t.Fatalf("expected %s, got %v", CodeStoreAuthFailed, err)
+	}
+}
+
+func TestSmokeFailureRollsBackAndFailsBuild(t *testing.T) {
+	lock := rejectedLock()
+	deps := reviewDependencies(t, &lock, lock.Source)
+	load := deps.LoadConfig
+	deps.LoadConfig = func(path string) (config.Config, error) {
+		cfg, err := load(path)
+		cfg.Build.Smoke = config.Smoke{Enabled: true, Command: "bash scripts/smoke.sh", Timeout: time.Minute}
+		return cfg, err
+	}
+	rolledBack := false
+	deps.SetVersion = func(_ string, version string) (yamledit.Change, error) {
+		if version == "1.4.2" {
+			rolledBack = true
+		}
+		return yamledit.Change{Changed: true, Old: "1.4.2", New: version}, nil
+	}
+	deps.RunSmoke = func(context.Context, actionbuild.SmokeRequest) error {
+		return errors.New("smoke boom")
+	}
+	_, err := Run(t.Context(), Input{Operation: OperationCheck, ForceRebuild: true}, deps)
+	var actionErr *Error
+	if !errors.As(err, &actionErr) || actionErr.Code != CodeBuildFailed || !rolledBack {
+		t.Fatalf("err=%v rolledBack=%t", err, rolledBack)
+	}
+}
+
+func TestCompatCheckWarnStrictOff(t *testing.T) {
+	for _, mode := range []string{"warn", "strict", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			lock := rejectedLock()
+			deps := reviewDependencies(t, &lock, lock.Source)
+			load := deps.LoadConfig
+			deps.LoadConfig = func(path string) (config.Config, error) {
+				cfg, err := load(path)
+				cfg.Build.CompatCheck = mode
+				return cfg, err
+			}
+			deps.CheckCompat = func(context.Context, string, string, string, string) ([]lpkgo.Warning, error) {
+				return []lpkgo.Warning{{Code: "COMPAT_SUBDOMAIN_CHANGED", Message: "subdomain changed"}}, nil
+			}
+			result, err := Run(t.Context(), Input{Operation: OperationCheck, ForceRebuild: true}, deps)
+			switch mode {
+			case "warn":
+				if err != nil || len(result.Warnings) != 1 || result.Warnings[0].Code != "COMPAT_SUBDOMAIN_CHANGED" {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			case "strict":
+				var actionErr *Error
+				if !errors.As(err, &actionErr) || actionErr.Code != CodeLPKInvalid {
+					t.Fatalf("expected %s, got %v", CodeLPKInvalid, err)
+				}
+			case "off":
+				if err != nil || len(result.Warnings) != 0 {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			}
+		})
 	}
 }

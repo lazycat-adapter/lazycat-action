@@ -19,6 +19,7 @@ import (
 	lpkgo "github.com/lib-x/lzc-toolkit-go"
 	"github.com/lib-x/lzc-toolkit-go/appstore"
 	actionbuild "github.com/wcaqrl/lazycat-action/internal/build"
+	"github.com/wcaqrl/lazycat-action/internal/compatcheck"
 	"github.com/wcaqrl/lazycat-action/internal/config"
 	"github.com/wcaqrl/lazycat-action/internal/delivery"
 	"github.com/wcaqrl/lazycat-action/internal/diagnostic"
@@ -195,6 +196,9 @@ type Dependencies struct {
 	WriteState           func(string, pipelinestate.Lock) error
 	Fingerprint          func(context.Context, config.Config, source.Candidate) (string, error)
 	WaitingReviewVersion func(context.Context, string) (string, bool, error)
+	JoinCollaborator     func(context.Context, string) error
+	RunSmoke             func(context.Context, actionbuild.SmokeRequest) error
+	CheckCompat          func(context.Context, string, string, string, string) ([]lpkgo.Warning, error)
 	LookupReview         func(context.Context, official.ReviewLookup) (*official.Review, error)
 	Publish              func(context.Context, publishflow.Request) (publishflow.Result, error)
 }
@@ -260,6 +264,28 @@ func DefaultDependenciesWithEnv(host platform.Host, getenv func(string) string) 
 			}
 			return client.WaitingReviewVersion(ctx, packageID)
 		},
+		JoinCollaborator: func(ctx context.Context, packageID string) error {
+			resolved, err := resolver.Resolve(ctx)
+			if err != nil {
+				return err
+			}
+			if resolved.Protocol != platformauth.ProtocolPAT {
+				return nil
+			}
+			return (official.Publisher{BaseURL: resolved.BaseURL, SDK: true}).JoinCollaborator(ctx, resolved.Provider, packageID)
+		},
+		RunSmoke: actionbuild.RunSmoke,
+		CheckCompat: func(ctx context.Context, root, lpkPath, manifestRel, packageRel string) ([]lpkgo.Warning, error) {
+			findings, err := compatcheck.CheckProject(ctx, root, lpkPath, manifestRel, packageRel)
+			if err != nil {
+				return nil, err
+			}
+			warnings := make([]lpkgo.Warning, 0, len(findings))
+			for _, f := range findings {
+				warnings = append(warnings, lpkgo.Warning{Code: f.Code, Message: f.Message})
+			}
+			return warnings, nil
+		},
 		LookupReview: func(ctx context.Context, lookup official.ReviewLookup) (*official.Review, error) {
 			resolved, err := resolver.Resolve(ctx)
 			if err != nil {
@@ -309,6 +335,7 @@ func platformStoreClient(resolved platformauth.Result, options appstore.Options)
 	options.Token = resolved.Provider
 	if resolved.Protocol == platformauth.ProtocolPAT {
 		options.BaseURL = resolved.BaseURL
+		options.HTTPClient = httpx.PATErrorCodeClient(options.HTTPClient)
 		return appstore.NewPAT(options)
 	}
 	options.HTTPClient = httpx.NoRedirect(options.HTTPClient, 30*time.Second)
@@ -412,8 +439,12 @@ func Run(ctx context.Context, input Input, dependencies Dependencies) (Result, e
 		if dependencies.WaitingReviewVersion == nil {
 			return Result{}, actionError(CodeConfigInvalid, "official waiting-review lookup dependency is unavailable", nil)
 		}
-		version, found, lookupErr := dependencies.WaitingReviewVersion(ctx, info.PackageID)
+		version, found, lookupErr := queryWaitingReviewVersion(ctx, cfg, info.PackageID, dependencies)
 		if lookupErr != nil {
+			var actionErr *Error
+			if errors.As(lookupErr, &actionErr) {
+				return Result{}, actionErr
+			}
 			return Result{}, mapWaitingReviewError(lookupErr)
 		}
 		if found {
@@ -467,6 +498,69 @@ func shouldPauseForOfficialReview(input Input, requested, resolved Operation, cf
 		return false
 	}
 	return resolved == OperationCheck || resolved == OperationBuild
+}
+
+func queryWaitingReviewVersion(ctx context.Context, cfg config.Config, packageID string, dependencies Dependencies) (string, bool, error) {
+	version, found, err := dependencies.WaitingReviewVersion(ctx, packageID)
+	if err == nil {
+		return version, found, nil
+	}
+	if !errors.Is(err, lpkgo.ErrPermissionDenied) {
+		return "", false, err
+	}
+	if cfg.Stores.Official.CreateIfMissing {
+		return "", false, actionError(CodeStoreAuthFailed, fmt.Sprintf("package %q appears to be occupied by another developer in the official store (create_if_missing will not auto-join collaborator)", packageID), err)
+	}
+	if dependencies.JoinCollaborator == nil {
+		return "", false, err
+	}
+	if joinErr := dependencies.JoinCollaborator(ctx, packageID); joinErr != nil {
+		return "", false, joinErr
+	}
+	return dependencies.WaitingReviewVersion(ctx, packageID)
+}
+
+func runPostBuildGates(ctx context.Context, cfg config.Config, updated project.Info, built actionbuild.Result, dependencies Dependencies) ([]lpkgo.Warning, *Error) {
+	logger := dependencies.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if cfg.Build.Smoke.Enabled && dependencies.RunSmoke != nil {
+		if err := dependencies.RunSmoke(ctx, actionbuild.SmokeRequest{
+			ProjectRoot:    updated.Root,
+			Command:        cfg.Build.Smoke.Command,
+			Timeout:        cfg.Build.Smoke.Timeout,
+			LPKPath:        built.Path,
+			PackageID:      built.PackageID,
+			Version:        built.Version,
+			TargetPlatform: built.TargetPlatform,
+			Stdout:         os.Stdout,
+			Stderr:         os.Stderr,
+		}); err != nil {
+			return nil, actionError(CodeBuildFailed, "smoke test failed", err)
+		}
+	}
+	warnings := append([]lpkgo.Warning(nil), built.Warnings...)
+	if cfg.Build.CompatCheck != "off" && dependencies.CheckCompat != nil {
+		manifestRel := updated.ManifestFile
+		if rel, err := filepath.Rel(updated.Root, updated.ManifestFile); err == nil {
+			manifestRel = rel
+		}
+		packageRel := cfg.Project.PackageFile
+		compatWarnings, err := dependencies.CheckCompat(ctx, updated.Root, built.Path, manifestRel, packageRel)
+		if err != nil {
+			logger.Warn("upgrade compatibility check encountered an error", "error", err)
+		} else if len(compatWarnings) > 0 {
+			for _, w := range compatWarnings {
+				logger.Warn("upgrade compatibility warning", "code", w.Code, "message", w.Message)
+			}
+			warnings = append(warnings, compatWarnings...)
+			if cfg.Build.CompatCheck == "strict" {
+				return warnings, actionError(CodeLPKInvalid, fmt.Sprintf("upgrade compatibility check failed with %d issue(s)", len(compatWarnings)), errors.New(compatWarnings[0].Message))
+			}
+		}
+	}
+	return warnings, nil
 }
 
 func mapWaitingReviewError(err error) *Error {
@@ -658,11 +752,16 @@ func runBuild(ctx context.Context, input Input, cfg config.Config, info project.
 		rollbackVersion(dependencies, info.PackageFile, change)
 		return Result{}, actionError(CodeLPKInvalid, fmt.Sprintf("LPK target platform %q does not match required %q", built.TargetPlatform, cfg.Project.Target().Platform()), nil)
 	}
+	warnings, gateErr := runPostBuildGates(ctx, cfg, updated, built, dependencies)
+	if gateErr != nil {
+		rollbackVersion(dependencies, info.PackageFile, change)
+		return Result{}, gateErr
+	}
 	result.PackageID = built.PackageID
 	result.LPKPath = built.Path
 	result.SHA256 = built.SHA256
 	result.TargetPlatform = built.TargetPlatform
-	result.Warnings = built.Warnings
+	result.Warnings = warnings
 	if err := writeResult(&result, resultDirectory(dependencies.ResultDir, updated.Root)); err != nil {
 		return Result{}, actionError(CodeBuildFailed, "unable to write Action result", err)
 	}
@@ -740,10 +839,15 @@ func runCheck(ctx context.Context, input Input, cfg config.Config, info project.
 		rollbackVersion(dependencies, info.PackageFile, change)
 		return Result{}, actionError(CodeLPKInvalid, fmt.Sprintf("LPK target platform %q does not match required %q", built.TargetPlatform, cfg.Project.Target().Platform()), nil)
 	}
+	warnings, gateErr := runPostBuildGates(ctx, cfg, updated, built, dependencies)
+	if gateErr != nil {
+		rollbackVersion(dependencies, info.PackageFile, change)
+		return Result{}, gateErr
+	}
 	result.PackageID = built.PackageID
 	result.LPKPath = built.Path
 	result.SHA256 = built.SHA256
-	result.Warnings = built.Warnings
+	result.Warnings = warnings
 	if err := writeResult(&result, resultDirectory(dependencies.ResultDir, updated.Root)); err != nil {
 		return Result{}, actionError(CodeBuildFailed, "unable to write image update result", err)
 	}
@@ -803,6 +907,9 @@ func runSourceCheck(ctx context.Context, input Input, cfg config.Config, info pr
 	resumable := resumableSource(lock, candidate)
 	if processed && !resumable && cfg.Update.Strategy == config.StrategyPublish && !input.ForceRebuild {
 		changed = false
+	}
+	if input.ForceRebuild {
+		changed = true
 	}
 	if input.RetryRejected {
 		if !rejected {
@@ -994,6 +1101,12 @@ func runSourceCheck(ctx context.Context, input Input, cfg config.Config, info pr
 		rollbackSourceImages(dependencies, info.ManifestFile, imageRollback)
 		return Result{}, actionError(CodeBuildFailed, "LPK validation build failed after source update", err)
 	}
+	warnings, gateErr := runPostBuildGates(ctx, cfg, updated, built, dependencies)
+	if gateErr != nil {
+		rollbackVersion(dependencies, info.PackageFile, change)
+		rollbackSourceImages(dependencies, info.ManifestFile, imageRollback)
+		return Result{}, gateErr
+	}
 	lock = pipelinestate.Lock{
 		Source: candidate, Fingerprint: fingerprint, Status: "packaged", Images: stateImages,
 		Application: pipelinestate.Application{PackageID: built.PackageID, Version: built.Version, LPKSHA256: built.SHA256, Changelog: result.Changelog},
@@ -1008,7 +1121,7 @@ func runSourceCheck(ctx context.Context, input Input, cfg config.Config, info pr
 	result.LPKPath = built.Path
 	result.SHA256 = built.SHA256
 	result.TargetPlatform = built.TargetPlatform
-	result.Warnings = built.Warnings
+	result.Warnings = warnings
 	result.StateChanged = true
 	result.ReviewStatus = ""
 	if err := writeResult(&result, resultDirectory(dependencies.ResultDir, updated.Root)); err != nil {

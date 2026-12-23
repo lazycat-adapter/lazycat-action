@@ -30,6 +30,8 @@ import (
 	"github.com/wcaqrl/lazycat-action/internal/store/official"
 )
 
+func boolPtr(v bool) *bool { return &v }
+
 func TestPublisherRejectsUnclassifiedChangelogBeforeReadingLPKOrCallingStore(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -75,10 +77,52 @@ func TestPublisherRetryDefaultsOffAfterOneCompleteAttempt(t *testing.T) {
 	_, err := (official.Publisher{BaseURL: server.URL, HTTPClient: server.Client()}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: false, MaxAttempts: 3, InitialDelay: 2 * time.Second, MaxDelay: 30 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(false), MaxAttempts: 3, InitialDelay: 2 * time.Second, MaxDelay: 30 * time.Second},
 	})
 	if err == nil || checks != 1 || uploads != 1 {
 		t.Fatalf("err=%v checks=%d uploads=%d", err, checks, uploads)
+	}
+}
+
+func TestPublisherPATErrorCode40300DoesNotAutoJoinWhenCreateIfMissing(t *testing.T) {
+	path, digest := publishLPK(t)
+	joined := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/app/check/exist"):
+			_, _ = w.Write([]byte(`{"errorCode":0,"data":{"exist":true}}`))
+		case strings.HasSuffix(r.URL.Path, "/review/list"):
+			_, _ = w.Write([]byte(`{"errorCode":40300,"msg":"no permission"}`))
+		case strings.HasSuffix(r.URL.Path, "/app/list"):
+			_, _ = w.Write([]byte(`{"errorCode":40300,"msg":"no permission"}`))
+		case strings.HasSuffix(r.URL.Path, "/collaborator/create"):
+			joined++
+			_, _ = w.Write([]byte(`{"errorCode":0,"data":{}}`))
+		default:
+			_, _ = w.Write([]byte(`{"errorCode":40300,"msg":"no permission"}`))
+		}
+	}))
+	defer server.Close()
+
+	_, err := (official.Publisher{BaseURL: server.URL, SDK: true, HTTPClient: server.Client()}).Publish(t.Context(), official.Request{
+		Provider:           auth.StaticToken("pat-token"),
+		LPKPath:            path,
+		PackageID:          "cloud.lazycat.app.occupied",
+		Version:            "1.0.0",
+		SHA256:             digest,
+		Changelog:          "Release notes",
+		CreateIfMissing:    true,
+		GuardPendingReview: true,
+		Application:        config.OfficialApplication{Language: "zh", Name: "Occupied"},
+		Retry:              config.OfficialRetry{Enabled: boolPtr(false)},
+	})
+	var toolkitErr *lpkgo.Error
+	if !errors.As(err, &toolkitErr) || toolkitErr.Code != lpkgo.CodePermissionDenied || toolkitErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 permission denied, got %v", err)
+	}
+	if joined != 0 {
+		t.Fatalf("must not auto-join collaborator when create_if_missing=true, joined=%d", joined)
 	}
 }
 
@@ -329,7 +373,7 @@ func TestPublisherRetryDisabledIgnoresDelayValuesAndCallbacks(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: false, MaxAttempts: -1, InitialDelay: -time.Second, MaxDelay: -time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(false), MaxAttempts: -1, InitialDelay: -time.Second, MaxDelay: -time.Second},
 	})
 	if err == nil || uploads != 1 {
 		t.Fatalf("err=%v uploads=%d", err, uploads)
@@ -386,7 +430,7 @@ func TestPublisherRetryRepeatsCompleteAttemptAfterTransientUploadFailure(t *test
 	result, err := publisher.Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"zh", "en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if err != nil || !result.Published || checks != 2 || uploads != 2 || reviews != 1 {
 		t.Fatalf("err=%v result=%#v checks=%d uploads=%d reviews=%d", err, result, checks, uploads, reviews)
@@ -431,7 +475,7 @@ func TestPublisherRetryPreservesApplicationCreatedAcrossAttempts(t *testing.T) {
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"}, CreateIfMissing: true,
 		Application: config.OfficialApplication{Language: "en", Name: "Publish Demo"},
-		Retry:       config.OfficialRetry{Enabled: true, MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry:       config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if err != nil || !result.Created || checks != 2 || creates != 1 || uploads != 2 {
 		t.Fatalf("err=%v result=%#v checks=%d creates=%d uploads=%d", err, result, checks, creates, uploads)
@@ -463,7 +507,7 @@ func TestPublisherRetryDoesNotRepeatHTTP400(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	var toolkitError *lpkgo.Error
 	if !errors.As(err, &toolkitError) || toolkitError.StatusCode != http.StatusBadRequest || uploads != 1 {
@@ -500,7 +544,7 @@ func TestPublisherRetryExhaustionReturnsFinalErrorAndExactAttemptCount(t *testin
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	var toolkitError *lpkgo.Error
 	if !errors.As(err, &toolkitError) || toolkitError.Op != "store.official.upload" || toolkitError.StatusCode != http.StatusServiceUnavailable || !toolkitError.Retryable || uploads != 3 || waits != 2 {
@@ -534,7 +578,7 @@ func TestPublisherRetryResolvesTokenOnceAcrossAttempts(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: provider, LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if provider.calls != 1 || uploads != 3 {
 		t.Fatalf("token calls=%d uploads=%d", provider.calls, uploads)
@@ -576,7 +620,7 @@ func TestPublisherRetryCancellationDuringWaitStopsBeforeNextAttempt(t *testing.T
 		}).Publish(ctx, official.Request{
 			Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 			Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-			Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+			Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 		})
 		done <- err
 	}()
@@ -618,7 +662,7 @@ func TestPublisherRetryDeadlineDuringWaitPreservesDeadlineCode(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	var toolkitError *lpkgo.Error
 	if !errors.As(err, &toolkitError) || toolkitError.Code != lpkgo.CodeDeadlineExceeded {
@@ -662,7 +706,7 @@ func TestPublisherRetryAfterLargerDelayIsSelectedAndCapped(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if err != nil || waited != 10*time.Second {
 		t.Fatalf("err=%v waited=%s", err, waited)
@@ -703,7 +747,7 @@ func TestPublisherRetryJitterDelayWinsOverSmallerRetryAfter(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if err != nil || waited != 7*time.Second {
 		t.Fatalf("err=%v waited=%s", err, waited)
@@ -743,7 +787,7 @@ func TestPublisherRetryWarningContainsOnlySafeStructuredFields(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("token-secret"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"}, Logger: logger,
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -847,7 +891,7 @@ func TestPublisherRetryDoesNotReplayAmbiguousReviewFailure(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	var toolkitError *lpkgo.Error
 	if !errors.As(err, &toolkitError) || toolkitError.Op != "store.official.review" || toolkitError.StatusCode != http.StatusInternalServerError || checks != 1 || uploads != 1 || reviews != 1 || waits != 0 {
@@ -881,7 +925,7 @@ func TestPublisherRetryDoesNotRepeatStatus600(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	var toolkitError *lpkgo.Error
 	if !errors.As(err, &toolkitError) || toolkitError.StatusCode != 600 || toolkitError.Retryable || uploads != 1 {
@@ -935,7 +979,7 @@ func TestPublisherRetryDoesNotRepeatUnreadable4xxResponse(t *testing.T) {
 			}).Publish(context.Background(), official.Request{
 				Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 				Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-				Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+				Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 			})
 			var toolkitError *lpkgo.Error
 			if !errors.As(err, &toolkitError) || toolkitError.Code != test.wantCode || toolkitError.StatusCode != test.status || toolkitError.Retryable || responses != 1 {
@@ -994,7 +1038,7 @@ func TestPublisherRetryStopsForContextErrorDuringResponseRead(t *testing.T) {
 			}).Publish(ctx, official.Request{
 				Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 				Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-				Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+				Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 			})
 			var toolkitError *lpkgo.Error
 			if !errors.As(err, &toolkitError) || toolkitError.Code != test.wantCode || toolkitError.Op != "store.official.review" || toolkitError.StatusCode != http.StatusOK || reads != 1 {
@@ -1051,7 +1095,7 @@ func TestPublisherRetryDoesNotRepeatInvalidUploadMetadata(t *testing.T) {
 			}).Publish(context.Background(), official.Request{
 				Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 				Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-				Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+				Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 3, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 			})
 			var toolkitError *lpkgo.Error
 			if !errors.As(err, &toolkitError) || toolkitError.Code != lpkgo.CodeRemoteUnavailable || toolkitError.Op != "store.official.publish" || toolkitError.StatusCode != 0 || toolkitError.Retryable || uploads != 1 {
@@ -1098,7 +1142,7 @@ func TestPublisherRetryRepeatsStatuslessRemoteUnavailable(t *testing.T) {
 	}).Publish(context.Background(), official.Request{
 		Provider: auth.StaticToken("ci-token"), LPKPath: path, PackageID: "cloud.lazycat.apps.publish-demo",
 		Version: "1.0.0", SHA256: digest, Changelog: "Release notes", Locales: []string{"en"},
-		Retry: config.OfficialRetry{Enabled: true, MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
+		Retry: config.OfficialRetry{Enabled: boolPtr(true), MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: 10 * time.Second},
 	})
 	if err != nil || !result.Published || checks != 2 {
 		t.Fatalf("err=%v result=%#v checks=%d", err, result, checks)

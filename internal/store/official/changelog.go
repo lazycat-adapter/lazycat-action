@@ -1,6 +1,7 @@
 package official
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
@@ -16,6 +17,7 @@ func (err changelogLanguageError) PublicErrorDetail() string { return err.Error(
 
 var (
 	changelogHTMLCode = regexp.MustCompile(`(?is)<pre\b[^>]*>.*?</pre\s*>|<code\b[^>]*>.*?</code\s*>|<!--.*?-->`)
+	changelogLangMark = regexp.MustCompile(`(?i)<!--\s*lang\s*:\s*([a-z]{2}(?:-[a-z0-9]+)?)\s*-->`)
 	changelogHTMLTag  = regexp.MustCompile(`<[^>\n]+>`)
 	changelogImage    = regexp.MustCompile(`!\[[^\]\n]*\]\([^\n)]*\)`)
 	changelogLink     = regexp.MustCompile(`\[([^\]\n]*)\]\([^\n)]*\)`)
@@ -26,9 +28,14 @@ var (
 	changelogWord     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9._/@:+-]*`)
 )
 
-// localizedChangelog labels the original once; the store fills missing languages.
-// Legacy locale lists are hints for ambiguous text, never translation targets.
+// localizedChangelog supports explicit bilingual JSON maps or <!-- lang:xx -->
+// markdown sections, and otherwise labels the original once so the store fills
+// missing languages. Legacy locale lists are hints for ambiguous text, never
+// translation targets.
 func localizedChangelog(text string, locales []string) (map[string]string, error) {
+	if explicit, ok := parseExplicitBilingualChangelog(text); ok {
+		return explicit, nil
+	}
 	language := detectChangelogLanguage(text)
 	if language == "" {
 		language = changelogLanguageHint(locales)
@@ -37,6 +44,59 @@ func localizedChangelog(text string, locales []string) (map[string]string, error
 		return nil, changelogLanguageError{}
 	}
 	return map[string]string{language: text}, nil
+}
+
+func parseExplicitBilingualChangelog(text string) (map[string]string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		var parsed map[string]string
+		if json.Unmarshal([]byte(trimmed), &parsed) == nil && len(parsed) > 0 {
+			result := make(map[string]string, len(parsed))
+			for key, value := range parsed {
+				locale := strings.ToLower(strings.TrimSpace(key))
+				content := strings.TrimSpace(value)
+				if !supportedExplicitLocale(locale) || content == "" {
+					return nil, false
+				}
+				result[locale] = content
+			}
+			return result, true
+		}
+	}
+	matches := changelogLangMark.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil, false
+	}
+	result := make(map[string]string, len(matches))
+	for i, match := range matches {
+		locale := strings.ToLower(strings.TrimSpace(text[match[2]:match[3]]))
+		if !supportedExplicitLocale(locale) {
+			return nil, false
+		}
+		start := match[1]
+		end := len(text)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		content := strings.TrimSpace(text[start:end])
+		if content == "" {
+			return nil, false
+		}
+		result[locale] = content
+	}
+	if len(result) == 0 {
+		return nil, false
+	}
+	return result, true
+}
+
+func supportedExplicitLocale(locale string) bool {
+	switch locale {
+	case "zh", "en", "zh-cn", "zh-tw", "en-us":
+		return true
+	default:
+		return false
+	}
 }
 
 // This is a lightweight zh/en heuristic, not a general language classifier.

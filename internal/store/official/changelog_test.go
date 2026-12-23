@@ -59,3 +59,32 @@ func TestLocalizedChangelogDoesNotInventLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalizedChangelogSupportsExplicitBilingualFormats(t *testing.T) {
+	t.Run("markdown markers", func(t *testing.T) {
+		input := "<!-- lang:zh -->\n修复登录问题\n<!-- lang:en -->\nFix login issue"
+		got, err := localizedChangelog(input, nil)
+		want := map[string]string{"zh": "修复登录问题", "en": "Fix login issue"}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("got=%#v want=%#v err=%v", got, want, err)
+		}
+	})
+
+	t.Run("json map", func(t *testing.T) {
+		input := `{"zh":"修复登录","en":"Fix login"}`
+		got, err := localizedChangelog(input, nil)
+		want := map[string]string{"zh": "修复登录", "en": "Fix login"}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("got=%#v want=%#v err=%v", got, want, err)
+		}
+	})
+
+	t.Run("malformed markers fall back to single-language detection", func(t *testing.T) {
+		input := "<!-- lang:zh -->\n<!-- lang:en -->\nFix login issue"
+		got, err := localizedChangelog(input, nil)
+		want := map[string]string{"en": input}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("got=%#v want=%#v err=%v", got, want, err)
+		}
+	})
+}

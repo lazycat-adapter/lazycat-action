@@ -81,11 +81,29 @@ func applyDefaults(value *Config) {
 		enabled := true
 		value.Build.RunBuildScript = &enabled
 	}
+	value.Build.Smoke.Command = strings.TrimSpace(value.Build.Smoke.Command)
+	if value.Build.Smoke.Command != "" {
+		value.Build.Smoke.Enabled = true
+	}
+	if value.Build.Smoke.Enabled && value.Build.Smoke.Command == "" {
+		value.Build.Smoke.Command = "bash scripts/smoke.sh"
+	}
+	if value.Build.Smoke.Enabled && value.Build.Smoke.Timeout == 0 {
+		value.Build.Smoke.Timeout = 5 * time.Minute
+	}
+	value.Build.CompatCheck = strings.ToLower(strings.TrimSpace(value.Build.CompatCheck))
+	if value.Build.CompatCheck == "" {
+		value.Build.CompatCheck = "warn"
+	}
 	if value.Version == 2 && strings.TrimSpace(value.Build.Prepare.Mode) == "" {
 		value.Build.Prepare.Mode = "passthrough"
 	}
+	if value.Stores.Official.Retry.Enabled == nil {
+		enabled := true
+		value.Stores.Official.Retry.Enabled = &enabled
+	}
 	if value.Stores.Official.Retry.MaxAttempts == 0 {
-		value.Stores.Official.Retry.MaxAttempts = 3
+		value.Stores.Official.Retry.MaxAttempts = 5
 	}
 	if value.Stores.Official.Retry.InitialDelay == 0 {
 		value.Stores.Official.Retry.InitialDelay = 2 * time.Second
@@ -249,7 +267,7 @@ func validate(value Config) error {
 	if err := validateOfficialApplication(value.Stores.Official.Application); err != nil {
 		return err
 	}
-	if value.Stores.Official.Retry.Enabled {
+	if value.Stores.Official.Retry.ShouldRetry() {
 		retry := value.Stores.Official.Retry
 		if retry.MaxAttempts < 2 || retry.MaxAttempts > 10 {
 			return errors.New("official retry max_attempts must be between 2 and 10")
@@ -262,6 +280,16 @@ func validate(value Config) error {
 		}
 		if retry.MaxDelay > 5*time.Minute {
 			return errors.New("official retry max_delay must not exceed 5m")
+		}
+	}
+	switch value.Build.CompatCheck {
+	case "warn", "strict", "off":
+	default:
+		return fmt.Errorf("unsupported build compat_check mode %q: expected warn, strict, or off", value.Build.CompatCheck)
+	}
+	if value.Build.Smoke.Enabled {
+		if value.Build.Smoke.Timeout < 10*time.Second || value.Build.Smoke.Timeout > 30*time.Minute {
+			return errors.New("build smoke timeout must be between 10s and 30m")
 		}
 	}
 	for _, locale := range value.Stores.Official.Locales {

@@ -71,7 +71,7 @@ func (publisher Publisher) FindReview(ctx context.Context, provider auth.TokenPr
 	if baseURL == "" {
 		baseURL = appstore.DefaultPATBaseURL
 	}
-	client, err := appstore.NewPATHTTPClient(baseURL, publisher.HTTPClient)
+	client, err := appstore.NewPATHTTPClient(baseURL, httpx.PATErrorCodeClient(publisher.HTTPClient))
 	if err != nil {
 		return nil, err
 	}

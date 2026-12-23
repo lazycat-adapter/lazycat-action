@@ -52,8 +52,11 @@ update:
 					t.Fatalf("official locales=%v", got.Stores.Official.Locales)
 				}
 				retry := got.Stores.Official.Retry
-				if retry.Enabled || retry.MaxAttempts != 3 || retry.InitialDelay != 2*time.Second || retry.MaxDelay != 30*time.Second {
+				if !retry.ShouldRetry() || retry.MaxAttempts != 5 || retry.InitialDelay != 2*time.Second || retry.MaxDelay != 30*time.Second {
 					t.Fatalf("official retry=%#v", retry)
+				}
+				if got.Build.CompatCheck != "warn" || got.Build.Smoke.Enabled {
+					t.Fatalf("build defaults=%#v", got.Build)
 				}
 			},
 		},
@@ -161,14 +164,9 @@ stores:
       max_delay: 45s
 `,
 			check: func(t *testing.T, got config.Config) {
-				want := config.OfficialRetry{
-					Enabled:      true,
-					MaxAttempts:  7,
-					InitialDelay: 750 * time.Millisecond,
-					MaxDelay:     45 * time.Second,
-				}
-				if got.Stores.Official.Retry != want {
-					t.Fatalf("official retry=%#v want %#v", got.Stores.Official.Retry, want)
+				retry := got.Stores.Official.Retry
+				if !retry.ShouldRetry() || retry.MaxAttempts != 7 || retry.InitialDelay != 750*time.Millisecond || retry.MaxDelay != 45*time.Second {
+					t.Fatalf("official retry=%#v", retry)
 				}
 			},
 		},
@@ -294,10 +292,40 @@ stores:
 `,
 			check: func(t *testing.T, got config.Config) {
 				retry := got.Stores.Official.Retry
-				if retry.Enabled || retry.MaxAttempts != 1 || retry.InitialDelay != time.Nanosecond || retry.MaxDelay != 2*time.Nanosecond {
+				if retry.ShouldRetry() || retry.MaxAttempts != 1 || retry.InitialDelay != time.Nanosecond || retry.MaxDelay != 2*time.Nanosecond {
 					t.Fatalf("official retry=%#v", retry)
 				}
 			},
+		},
+		{
+			name: "build smoke command enables smoke hook with default timeout",
+			yaml: `version: 1
+project: {}
+update:
+  version_source:
+    type: git
+build:
+  compat_check: strict
+  smoke:
+    command: ./scripts/smoke.sh
+`,
+			check: func(t *testing.T, got config.Config) {
+				if got.Build.CompatCheck != "strict" || !got.Build.Smoke.Enabled || got.Build.Smoke.Command != "./scripts/smoke.sh" || got.Build.Smoke.Timeout != 5*time.Minute {
+					t.Fatalf("build=%#v", got.Build)
+				}
+			},
+		},
+		{
+			name: "invalid compat_check mode rejected",
+			yaml: `version: 1
+project: {}
+update:
+  version_source:
+    type: git
+build:
+  compat_check: maybe
+`,
+			wantErr: "unsupported build compat_check mode",
 		},
 		{
 			name: "unknown official retry field",

@@ -112,6 +112,16 @@ type Build struct {
 	Toolchains     []Toolchain `yaml:"toolchains"`
 	RunBuildScript *bool       `yaml:"run_buildscript"`
 	Prepare        Prepare     `yaml:"prepare"`
+	Smoke          Smoke       `yaml:"smoke"`
+	CompatCheck    string      `yaml:"compat_check"`
+}
+
+// Smoke configures an opt-in post-build smoke test command executed before
+// committing packaging changes or uploading to the store.
+type Smoke struct {
+	Enabled bool          `yaml:"enabled"`
+	Command string        `yaml:"command"`
+	Timeout time.Duration `yaml:"timeout"`
 }
 
 type Prepare struct {
@@ -186,10 +196,14 @@ func (store OfficialStore) ShouldContinueIfNewerVersion() bool {
 }
 
 type OfficialRetry struct {
-	Enabled      bool          `yaml:"enabled"`
+	Enabled      *bool         `yaml:"enabled"`
 	MaxAttempts  int           `yaml:"max_attempts"`
 	InitialDelay time.Duration `yaml:"initial_delay"`
 	MaxDelay     time.Duration `yaml:"max_delay"`
+}
+
+func (retry OfficialRetry) ShouldRetry() bool {
+	return retry.Enabled == nil || *retry.Enabled
 }
 
 type OfficialApplication struct {
