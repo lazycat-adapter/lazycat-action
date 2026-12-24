@@ -351,23 +351,30 @@ def collect_alerts(entries: list[dict[str, Any]], conflicts: dict[str, list[str]
     return alerts
 
 
+def _nowrap(text: str) -> str:
+    """Insert Word Joiners between characters so GitHub tables don't wrap CJK cells vertically."""
+    if not text:
+        return ""
+    return "\u2060".join(text.replace(" ", "\u00a0"))
+
+
 def _sync_badge(entry: dict[str, Any]) -> str:
     if entry.get("policy") == "manual_submit":
-        return "🔒 人工"
+        return _nowrap("🔒 人工")
     if entry.get("review_status") == "rejected":
-        return "❌ 被拒"
+        return _nowrap("❌ 被拒")
     if entry.get("lock_status") == "packaged":
-        return "📦 未提审"
+        return _nowrap("📦 未提审")
     local_v = entry.get("local_version", "")
     store_v = entry.get("store_version", "")
     if store_v and local_v == store_v:
-        return "✅ 已同步"
+        return _nowrap("✅ 已同步")
     if store_v and local_v != store_v:
-        return "⏳ 待更新"
+        return _nowrap("⏳ 待更新")
     if entry.get("review_status") == "waiting":
-        return "⏳ 审核中"
+        return _nowrap("⏳ 审核中")
     if not store_v:
-        return "🆕 未上架"
+        return _nowrap("🆕 未上架")
     return "-"
 
 
@@ -454,8 +461,8 @@ def render_markdown(
         [
             "## 📦 应用适配总览",
             "",
-            "| 仓库 | 包名 | 本地版本 | 商店版本 | 状态 | 审核 | 锁状态 | 规范 |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            f"| {_nowrap('仓库')} | {_nowrap('包名')} | {_nowrap('本地 / 商店')} | {_nowrap('状态')} | {_nowrap('审核')} | {_nowrap('备注')} |",
+            "| --- | --- | --- | :---: | --- | --- |",
         ]
     )
     for e in entries:
@@ -463,16 +470,26 @@ def render_markdown(
         repo_link = f"[`{repo}`](https://github.com/{org}/{repo})"
         pkg = e["package_id"]
         pkg_cell = f"[`{pkg}`](https://lazycat.cloud/appstore/detail/{pkg})" if pkg else "-"
-        review = e["review_status"] or "-"
-        if e["review_id"]:
-            review = f"{review} (`#{e['review_id']}`)"
-        if e.get("policy") == "manual_submit":
-            drift = e.get("policy_note") or "人工维护"
+        local_v = e["local_version"] or "-"
+        store_v = e["store_version"] or "-"
+        version_cell = f"`{local_v}`\u00a0/\u00a0`{store_v}`"
+        if e["review_status"]:
+            if e["review_id"]:
+                review = f"`{e['review_status']} #{e['review_id']}`"
+            else:
+                review = f"`{e['review_status']}`"
+        elif e["lock_status"] and e["lock_status"] != "submitted":
+            review = f"`{e['lock_status']}`"
         else:
-            drift = ", ".join(e["drift"]) if e["drift"] else "ok"
+            review = "-"
+        if e.get("policy") == "manual_submit":
+            note = _nowrap("人工维护")
+        elif e["drift"]:
+            note = ", ".join(e["drift"])
+        else:
+            note = "ok"
         lines.append(
-            f"| {repo_link} | {pkg_cell} | `{e['local_version'] or '-'}` | "
-            f"`{e['store_version'] or '-'}` | {_sync_badge(e)} | {review} | `{e['lock_status'] or '-'}` | {drift} |"
+            f"| {repo_link} | {pkg_cell} | {version_cell} | {_sync_badge(e)} | {review} | {note} |"
         )
     lines.append("")
 
