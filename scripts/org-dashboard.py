@@ -363,6 +363,11 @@ def _nowrap(text: str) -> str:
     return "\u2060".join(text.replace(" ", "\u00a0"))
 
 
+def _min_width_header(label: str, nbsp_count: int) -> str:
+    """Pad a left-aligned header cell with non-breaking spaces to reserve minimum column width on GitHub."""
+    return _nowrap(label) + ("\u00a0" * nbsp_count)
+
+
 def _sync_badge(entry: dict[str, Any]) -> str:
     if entry.get("policy") == "manual_submit":
         return _nowrap("🔒 人工")
@@ -466,8 +471,8 @@ def render_markdown(
         [
             "## 📦 应用适配总览",
             "",
-            f"| {_nowrap('仓库')} | {_nowrap('包名')} | {_nowrap('本地 / 商店')} | {_nowrap('状态')} | {_nowrap('审核')} | {_nowrap('备注')} |",
-            "| --- | --- | --- | :---: | --- | --- |",
+            f"| {_min_width_header('包名', 62)} | {_min_width_header('仓库', 44)} | {_min_width_header('本地 / 商店', 22)} | {_nowrap('状态')} | {_min_width_header('审核', 28)} | {_nowrap('备注')} |",
+            "| :--- | :--- | :--- | :---: | :--- | :--- |",
         ]
     )
     for e in entries:
@@ -494,7 +499,7 @@ def render_markdown(
         else:
             note = "ok"
         lines.append(
-            f"| {repo_link} | {pkg_cell} | {version_cell} | {_sync_badge(e)} | {review} | {note} |"
+            f"| {pkg_cell} | {repo_link} | {version_cell} | {_sync_badge(e)} | {review} | {note} |"
         )
     lines.append("")
 
