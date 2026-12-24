@@ -192,5 +192,29 @@ class OrgDashboardTest(unittest.TestCase):
             server.server_close()
 
 
+    def test_repo_naming_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_adapter(root, "vue-torrent-adapter", "cloud.lazycat.app.vuetorrent", "1.0.0", review_status="approved")
+            self._write_adapter(root, "VueTorrent-adapter", "cloud.lazycat.app.vuetorrent2", "1.0.0", review_status="approved")
+            self._write_adapter(root, "bad_name-adapter", "peter.lazycat.app.bad", "1.0.0", official="false", force_rebuild=False, concurrency=False, review_status="approved")
+            policy = {
+                "org": "lazycat-adapter",
+                "shared": [],
+                "testing": [],
+                "manual_submit": {"bad_name-adapter": "人工维护"},
+            }
+            entries = org_dashboard.scan_local_dir(root, None, policy)
+            report = org_dashboard.build_report(entries, policy)
+            by_name = {e["repo"]: e for e in report["adapters"]}
+            self.assertEqual(by_name["vue-torrent-adapter"]["drift"], [])
+            self.assertIn("invalid-repo-name", by_name["VueTorrent-adapter"]["drift"])
+            self.assertEqual(by_name["bad_name-adapter"]["drift"], ["invalid-repo-name"])
+            alerts_text = "\n".join(report["alerts"])
+            self.assertIn("VueTorrent-adapter", alerts_text)
+            self.assertIn("bad_name-adapter", alerts_text)
+            self.assertNotIn("vue-torrent-adapter", alerts_text)
+
+
 if __name__ == "__main__":
     unittest.main()

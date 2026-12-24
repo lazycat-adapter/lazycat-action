@@ -23,6 +23,7 @@ from typing import Any
 DEFAULT_STORE_URL = "https://dl.lazycatmicroserver.com/appstore/metarepo"
 DEFAULT_ORG = "lazycat-adapter"
 STANDARD_WORKFLOW_REF = "lazycat-adapter/lazycat-action/.github/workflows/lazycat.yml@v1"
+ADAPTER_REPO_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-adapter$")
 
 
 def _simple_yaml_scalar(text: str, key: str) -> str:
@@ -218,6 +219,8 @@ def _build_entry(
         policy_note = ""
 
     drift: list[str] = []
+    if not ADAPTER_REPO_NAME_RE.match(repo_name):
+        drift.append("invalid-repo-name")
     if repo_policy != "manual_submit":
         if wf["uses_ref"] and not wf["standard_v1"]:
             drift.append("non-v1-ref")
@@ -338,16 +341,18 @@ def collect_alerts(entries: list[dict[str, Any]], conflicts: dict[str, list[str]
         repo_list = ", ".join(f"`{r}`" for r in repos)
         alerts.append(f"**包名冲突** `{pkg}`：{repo_list}")
     for e in entries:
-        if e.get("policy") == "manual_submit":
-            continue
         repo = e["repo"]
+        if e.get("policy") == "manual_submit":
+            if "invalid-repo-name" in e.get("drift", []):
+                alerts.append(f"**仓库命名不规范** `{repo}`：需符合全小写连字符规范 `^[a-z0-9]+(?:-[a-z0-9]+)*-adapter$`")
+            continue
         if e.get("review_status") == "rejected":
             rid = f" (`#{e['review_id']}`)" if e.get("review_id") else ""
             alerts.append(f"**审核被拒** `{repo}`{rid}：当前版本 `{e['local_version'] or '-'}`")
         if e.get("lock_status") == "packaged":
             alerts.append(f"**停留在 packaged** `{repo}`：版本 `{e['local_version'] or '-'}` 尚未完成提审")
         if e.get("drift"):
-            alerts.append(f"**工作流漂移** `{repo}`：{', '.join(e['drift'])}")
+            alerts.append(f"**工作流/命名异常** `{repo}`：{', '.join(e['drift'])}")
     return alerts
 
 
