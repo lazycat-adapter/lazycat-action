@@ -1,6 +1,8 @@
+import http.server
 import importlib.util
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -22,6 +24,9 @@ class OrgDashboardTest(unittest.TestCase):
         official: str = "true",
         force_rebuild: bool = True,
         concurrency: bool = True,
+        lock_status: str = "submitted",
+        review_status: str = "waiting",
+        review_id: str = "12345",
     ) -> None:
         d = root / name
         (d / ".github" / "workflows").mkdir(parents=True)
@@ -31,10 +36,10 @@ class OrgDashboardTest(unittest.TestCase):
             encoding="utf-8",
         )
         (d / ".lazycat-action.lock.yml").write_text(
-            "status: submitted\n"
+            f"status: {lock_status}\n"
             f"application:\n  package_id: {pkg_id}\n  version: {version}\n"
             "source:\n  version: 2.0.0\n"
-            "reviews:\n  - id: 12345\n    status: waiting\n",
+            f"reviews:\n  - id: {review_id}\n    status: {review_status}\n",
             encoding="utf-8",
         )
         conc_line = "concurrency:\n  group: test\n  cancel-in-progress: false\n" if concurrency else ""
@@ -44,10 +49,10 @@ class OrgDashboardTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def test_scan_local_dir_detects_conflicts_and_drift(self) -> None:
+    def test_scan_local_dir_with_policy_and_alerts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self._write_adapter(root, "alpha-adapter", "cloud.lazycat.app.shared", "1.0.0")
+            self._write_adapter(root, "alpha-adapter", "cloud.lazycat.app.shared", "1.0.0", review_status="rejected")
             self._write_adapter(
                 root,
                 "beta-adapter",
@@ -58,35 +63,129 @@ class OrgDashboardTest(unittest.TestCase):
                 force_rebuild=False,
                 concurrency=False,
             )
-            entries = org_dashboard.scan_local_dir(root, None)
-            report = org_dashboard.build_report(entries)
-            self.assertEqual(report["total"], 2)
-            self.assertEqual(
-                report["conflicts"],
-                {"cloud.lazycat.app.shared": ["alpha-adapter", "beta-adapter"]},
+            self._write_adapter(
+                root,
+                "manual-adapter",
+                "peter.lazycat.app.manual",
+                "2.0.0",
+                official="false",
+                force_rebuild=False,
+                concurrency=False,
             )
-            beta = next(e for e in report["adapters"] if e["repo"] == "beta-adapter")
-            self.assertFalse(beta["official_enabled"])
-            self.assertEqual(beta["review_id"], "12345")
-            self.assertEqual(beta["review_status"], "waiting")
-            self.assertEqual(beta["drift"], ["non-v1-ref", "no-force-rebuild", "no-concurrency"])
+            policy_path = root / "org-policy.json"
+            policy_path.write_text(
+                json.dumps(
+                    {
+                        "org": "lazycat-adapter",
+                        "shared": [{"repo": "lazycat-action", "note": "公用引擎"}],
+                        "testing": [{"repo": "cloner-builder", "note": "测试仓"}],
+                        "manual_submit": {"manual-adapter": "内部约定，不开启自动提交"},
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             out_json = root / "releases.json"
-            out_md = root / "dashboard.md"
+            out_md = root / "README.md"
+            out_alerts = root / "alerts.md"
             org_dashboard.main(
                 [
                     "--local-dir",
                     str(root),
+                    "--policy-file",
+                    str(policy_path),
                     "--no-store-fetch",
                     "--json-out",
                     str(out_json),
                     "--markdown-out",
                     str(out_md),
+                    "--alerts-out",
+                    str(out_alerts),
                 ]
             )
             loaded = json.loads(out_json.read_text(encoding="utf-8"))
-            self.assertEqual(loaded["total"], 2)
-            self.assertIn("Package ID Conflicts", out_md.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["total"], 3)
+            self.assertEqual(
+                loaded["conflicts"],
+                {"cloud.lazycat.app.shared": ["alpha-adapter", "beta-adapter"]},
+            )
+            manual = next(e for e in loaded["adapters"] if e["repo"] == "manual-adapter")
+            self.assertEqual(manual["policy"], "manual_submit")
+            self.assertEqual(manual["drift"], [])
+
+            beta = next(e for e in loaded["adapters"] if e["repo"] == "beta-adapter")
+            self.assertEqual(beta["drift"], ["non-v1-ref", "no-force-rebuild", "no-concurrency"])
+
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn("lazycat-action", md_text)
+            self.assertIn("cloner-builder", md_text)
+            self.assertIn("不开启自动提交的仓库", md_text)
+            self.assertIn("包名冲突", md_text)
+            alerts_text = out_alerts.read_text(encoding="utf-8")
+            self.assertIn("审核被拒", alerts_text)
+            self.assertIn("包名冲突", alerts_text)
+            self.assertNotIn("manual-adapter", alerts_text)
+
+    def test_fetch_store_info_and_zero_alerts(self) -> None:
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/zh/v3/app_cloud.lazycat.app.demo.json":
+                    body = json.dumps(
+                        {
+                            "package": "cloud.lazycat.app.demo",
+                            "information": {"name": "Demo"},
+                            "version": {"name": "1.2.3"},
+                            "count": {"downloads": 42},
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._write_adapter(
+                    root,
+                    "demo-adapter",
+                    "cloud.lazycat.app.demo",
+                    "1.2.3",
+                    review_status="approved",
+                )
+                out_json = root / "releases.json"
+                out_alerts = root / "alerts.md"
+                org_dashboard.main(
+                    [
+                        "--local-dir",
+                        str(root),
+                        "--store-url",
+                        f"http://127.0.0.1:{port}",
+                        "--json-out",
+                        str(out_json),
+                        "--alerts-out",
+                        str(out_alerts),
+                    ]
+                )
+                loaded = json.loads(out_json.read_text(encoding="utf-8"))
+                entry = loaded["adapters"][0]
+                self.assertEqual(entry["store_version"], "1.2.3")
+                self.assertEqual(entry["downloads"], 42)
+                self.assertEqual(out_alerts.read_text(encoding="utf-8"), "")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
