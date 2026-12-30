@@ -132,14 +132,21 @@ func detectChangelogLanguage(text string) string {
 	text = changelogURL.ReplaceAllString(text, " ")
 	text = changelogHTMLTag.ReplaceAllString(text, " ")
 	text = changelogCode.ReplaceAllString(text, " ")
-	chinese, englishWords, latinWords := 0, 0, 0
+	chinese, latinLetters, otherLetters, englishWords, latinWords := 0, 0, 0, 0, 0
 	for _, char := range text {
 		if unicode.Is(unicode.Han, char) {
 			chinese++
-		} else if unicode.IsLetter(char) && !unicode.Is(unicode.Latin, char) {
-			// Do not mistake Japanese/Korean/other scripts for Chinese or English.
-			return ""
+		} else if unicode.Is(unicode.Latin, char) {
+			latinLetters++
+		} else if unicode.IsLetter(char) {
+			otherLetters++
 		}
+	}
+	zhEnLetters := chinese + latinLetters
+	if otherLetters > 0 && (zhEnLetters == 0 || otherLetters*4 >= zhEnLetters) {
+		// Reject predominantly non-Chinese/English scripts (e.g., Japanese, Korean, Russian)
+		// while tolerating incidental foreign language names like "Русский" in zh/en notes.
+		return ""
 	}
 	for _, word := range changelogWord.FindAllString(text, -1) {
 		word = strings.Trim(word, ".:+-")

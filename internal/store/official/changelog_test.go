@@ -40,6 +40,8 @@ func TestLocalizedChangelogSubmitsOnlyOriginalLanguage(t *testing.T) {
 		{name: "unclassified numeric note with explicit hint", text: "1.2.3 → 1.2.4", locales: []string{" ZH ", "zh"}, language: "zh"},
 		{name: "unclassified symbol note with explicit hint", text: "✅", locales: []string{"EN"}, language: "en"},
 		{name: "original formatting retained", text: "\n  修复登录问题\n\n", language: "zh"},
+		{name: "English note mentioning Russian language name", text: "Added Russian (Русский) language support to WebGUI", language: "en"},
+		{name: "Chinese-English bilingual note mentioning Russian language name", text: "### 新功能\n- WebGUI 管理界面与分享页面新增俄语（Русский）语言支持\n- Added Russian (Русский) language support to the WebGUI admin interface", language: "zh"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := localizedChangelog(test.text, test.locales)
@@ -51,7 +53,7 @@ func TestLocalizedChangelogSubmitsOnlyOriginalLanguage(t *testing.T) {
 }
 
 func TestLocalizedChangelogDoesNotInventLanguage(t *testing.T) {
-	for _, text := range []string{"", "123", "✅", "https://example.com/中文地址", "Upstream 1.2.3", "```text\n修复登录\n```", "ログインを修正", "로그인 수정"} {
+	for _, text := range []string{"", "123", "✅", "https://example.com/中文地址", "Upstream 1.2.3", "```text\n修复登录\n```", "ログインを修正", "로그인 수정", "Исправлена ошибка входа"} {
 		for _, locales := range [][]string{nil, {"zh", "en"}, {"", " "}, {"fr"}} {
 			if got, err := localizedChangelog(text, locales); err == nil || got != nil {
 				t.Fatalf("text=%q locales=%v changelogs=%#v error=%v", text, locales, got, err)

@@ -219,6 +219,48 @@ class OrgDashboardTest(unittest.TestCase):
             self.assertIn("bad_name-adapter", alerts_text)
             self.assertNotIn("vue-torrent-adapter", alerts_text)
 
+    def test_custom_state_file_and_ci_failure_alert(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_adapter(
+                root,
+                "custom-adapter",
+                "cloud.lazycat.app.custom",
+                "2026.12.29",
+                lock_status="submitted",
+                review_status="waiting",
+                review_id="11111",
+            )
+            d = root / "custom-adapter"
+            (d / "lazycat-action.yml").write_text(
+                "version: 2\nstate:\n  file: .lazycat-action.custom.lock.yml\nstores:\n  official:\n    enabled: true\n",
+                encoding="utf-8",
+            )
+            (d / ".lazycat-action.custom.lock.yml").write_text(
+                "status: submitted\n"
+                "application:\n  package_id: cloud.lazycat.app.custom\n  version: 2026.12.29\n"
+                "source:\n  version: 2026.12.29\n"
+                "reviews:\n  - id: 99999\n    status: approved\n",
+                encoding="utf-8",
+            )
+            entry = org_dashboard._read_local_repo(d, None, {"org": "lazycat-adapter", "shared": [], "testing": [], "manual_submit": {}})
+            self.assertEqual(entry["review_id"], "99999")
+            self.assertEqual(entry["review_status"], "approved")
+
+            ci_entry = org_dashboard._build_entry(
+                "failing-adapter",
+                "package: cloud.lazycat.app.failing\nversion: 1.0.0\n",
+                "version: 2\nstores:\n  official:\n    enabled: true\n",
+                "status: submitted\nreviews:\n  - id: 1\n    status: approved\n",
+                "jobs:\n  update:\n    uses: lazycat-adapter/lazycat-action/.github/workflows/lazycat.yml@v1\n",
+                None,
+                {"org": "lazycat-adapter", "shared": [], "testing": [], "manual_submit": {}},
+                ci_info={"run_number": 10, "conclusion": "failure", "html_url": "https://github.com/lazycat-adapter/failing-adapter/actions/runs/10"},
+            )
+            report = org_dashboard.build_report([ci_entry])
+            self.assertTrue(any("CI 运行失败" in a and "failing-adapter" in a and "#10" in a for a in report["alerts"]))
+            self.assertEqual(org_dashboard._sync_badge(ci_entry), org_dashboard._nowrap("❌ CI失败"))
+
 
 if __name__ == "__main__":
     unittest.main()

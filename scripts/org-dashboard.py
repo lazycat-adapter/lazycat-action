@@ -131,6 +131,20 @@ def _parse_official_enabled(action_cfg: str) -> bool | None:
     return enabled_match.group(1).lower() == "true"
 
 
+def _parse_state_file(action_cfg: str) -> str:
+    match = re.search(r"(?ms)^state:\s*\n(.*?)(?:^[a-zA-Z0-9_-]+:|\Z)", action_cfg)
+    if match:
+        file_match = re.search(
+            r"(?m)^[ \t]+file:[ \t]*['\"]?([^'\"\n#]+?)['\"]?[ \t]*(?:#.*)?$",
+            match.group(1),
+        )
+        if file_match:
+            val = file_match.group(1).strip()
+            if val and not val.startswith("/") and ".." not in val.split("/"):
+                return val
+    return ".lazycat-action.lock.yml"
+
+
 def load_policy(policy_file: Path | None) -> dict[str, Any]:
     if policy_file is None:
         return {"org": DEFAULT_ORG, "shared": [], "testing": [], "manual_submit": {}}
@@ -202,6 +216,7 @@ def _build_entry(
     wf_text: str,
     store_url: str | None,
     policy: dict[str, Any],
+    ci_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     lock = _parse_nested_lock(lock_text)
     package_id = _simple_yaml_scalar(pkg_text, "package") or lock["package_id"]
@@ -244,6 +259,7 @@ def _build_entry(
         "policy": repo_policy,
         "policy_note": policy_note,
         "workflow": wf,
+        "ci": ci_info or {},
         "drift": drift,
     }
 
@@ -251,7 +267,12 @@ def _build_entry(
 def _read_local_repo(repo_dir: Path, store_url: str | None, policy: dict[str, Any]) -> dict[str, Any]:
     pkg_text = (repo_dir / "package.yml").read_text(encoding="utf-8", errors="replace") if (repo_dir / "package.yml").is_file() else ""
     cfg_text = (repo_dir / "lazycat-action.yml").read_text(encoding="utf-8", errors="replace") if (repo_dir / "lazycat-action.yml").is_file() else ""
-    lock_text = (repo_dir / ".lazycat-action.lock.yml").read_text(encoding="utf-8", errors="replace") if (repo_dir / ".lazycat-action.lock.yml").is_file() else ""
+    state_file = _parse_state_file(cfg_text)
+    lock_path = repo_dir / state_file
+    lock_text = lock_path.read_text(encoding="utf-8", errors="replace") if lock_path.is_file() else ""
+    if not lock_text and state_file != ".lazycat-action.lock.yml":
+        fallback = repo_dir / ".lazycat-action.lock.yml"
+        lock_text = fallback.read_text(encoding="utf-8", errors="replace") if fallback.is_file() else ""
     wf_path = repo_dir / ".github" / "workflows" / "update.yml"
     wf_text = wf_path.read_text(encoding="utf-8", errors="replace") if wf_path.is_file() else ""
     return _build_entry(repo_dir.name, pkg_text, cfg_text, lock_text, wf_text, store_url, policy)
@@ -283,6 +304,28 @@ def _github_read_file(org: str, repo: str, path: str, token: str | None) -> str:
     return base64.b64decode(content).decode("utf-8", errors="replace")
 
 
+def _github_latest_workflow_run(org: str, repo: str, token: str | None) -> dict[str, Any]:
+    url = f"https://api.github.com/repos/{org}/{repo}/actions/workflows/update.yml/runs?per_page=1"
+    try:
+        data = _github_get_json(url, token)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError):
+        return {}
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list) or not runs:
+        return {}
+    latest = runs[0]
+    if not isinstance(latest, dict):
+        return {}
+    return {
+        "run_id": latest.get("id"),
+        "run_number": latest.get("run_number"),
+        "status": latest.get("status") or "",
+        "conclusion": latest.get("conclusion") or "",
+        "html_url": latest.get("html_url") or "",
+        "created_at": latest.get("created_at") or "",
+    }
+
+
 def scan_github_org(org: str, token: str | None, store_url: str | None, policy: dict[str, Any]) -> list[dict[str, Any]]:
     repos: list[dict[str, Any]] = []
     page = 1
@@ -303,9 +346,13 @@ def scan_github_org(org: str, token: str | None, store_url: str | None, policy: 
         name = r["name"]
         pkg_text = _github_read_file(org, name, "package.yml", token)
         cfg_text = _github_read_file(org, name, "lazycat-action.yml", token)
-        lock_text = _github_read_file(org, name, ".lazycat-action.lock.yml", token)
+        state_file = _parse_state_file(cfg_text)
+        lock_text = _github_read_file(org, name, state_file, token)
+        if not lock_text and state_file != ".lazycat-action.lock.yml":
+            lock_text = _github_read_file(org, name, ".lazycat-action.lock.yml", token)
         wf_text = _github_read_file(org, name, ".github/workflows/update.yml", token)
-        entries.append(_build_entry(name, pkg_text, cfg_text, lock_text, wf_text, store_url, policy))
+        ci_info = _github_latest_workflow_run(org, name, token)
+        entries.append(_build_entry(name, pkg_text, cfg_text, lock_text, wf_text, store_url, policy, ci_info=ci_info))
     return entries
 
 
@@ -351,6 +398,11 @@ def collect_alerts(entries: list[dict[str, Any]], conflicts: dict[str, list[str]
             alerts.append(f"**审核被拒** `{repo}`{rid}：当前版本 `{e['local_version'] or '-'}`")
         if e.get("lock_status") == "packaged":
             alerts.append(f"**停留在 packaged** `{repo}`：版本 `{e['local_version'] or '-'}` 尚未完成提审")
+        ci = e.get("ci") or {}
+        if ci.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+            run_num = f"#{ci['run_number']}" if ci.get("run_number") else "-"
+            link = f"（[查看日志]({ci['html_url']})）" if ci.get("html_url") else ""
+            alerts.append(f"**CI 运行失败** `{repo}`：最近一次运行 `{run_num}` 结论为 `{ci['conclusion']}`{link}")
         if e.get("drift"):
             alerts.append(f"**工作流/命名异常** `{repo}`：{', '.join(e['drift'])}")
     return alerts
@@ -375,6 +427,9 @@ def _sync_badge(entry: dict[str, Any]) -> str:
         return _nowrap("❌ 被拒")
     if entry.get("lock_status") == "packaged":
         return _nowrap("📦 未提审")
+    ci = entry.get("ci") or {}
+    if ci.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+        return _nowrap("❌ CI失败")
     local_v = entry.get("local_version", "")
     store_v = entry.get("store_version", "")
     if store_v and local_v == store_v:
